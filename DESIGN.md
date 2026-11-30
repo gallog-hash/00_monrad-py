@@ -1020,7 +1020,17 @@ src/monrad/                  # each stage is a domain package; the public API
     synthetic/       # generate() — synthetic dataset for testing
         generate.py
     monitor/         # probe-position monitoring drivers (Steps 1-3)
+        batches.py       # monrad-monitor --batch-hours: fixed-duration
+                         # batches, merge/gap rules, per-window alignment
 ```
+
+`gate_and_fit()` is the gating + fit of a *self-contained* coincidence set:
+the optional rigidity and off-probe gates bootstrap their references from the
+set itself, then `fit_probe_pose()` runs. `run_pipeline.py` uses it for the
+whole run (a gate leaving fewer than 3 survivors is bypassed); fixed-duration
+batches use it per batch with no bypass (such a batch is under-filled). The
+count-based monitor keeps its own gates anchored on the previous accepted
+window's pose.
 
 Key types:
 

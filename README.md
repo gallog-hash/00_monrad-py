@@ -162,15 +162,16 @@ monrad-resolution --out reports/resolution
 # Monitoring of a real acquisition: stream coincidences, fit one probe pose per
 # batch, and report per-batch centre uncertainty (writes pose_timeseries.csv +
 # .png).  By default batches are count-based: one fit per --min-fit
-# coincidences.  Pass --window-s for hybrid windows: each spans at least
-# --window-s seconds AND holds at least --min-fit coincidences (whichever is
-# longer), so sparse windows stretch to reach the count.
+# coincidences.
 monrad-monitor \
     --telescope data/telescope \
     --probe     data/probe \
     --z-tel     0 400 800 \
     --min-fit   30 \
     --out       pipeline_out/monitor
+
+# Fixed-duration batches instead: one pose per hour (see below).
+monrad-monitor @macros/monitor.args --batch-hours 1 --out pipeline_out/batches
 
 # Multi-probe monitoring: N probes sharing one telescope acquisition, fit
 # independently (--probe is repeatable).  Per-probe overrides like
@@ -185,6 +186,47 @@ monrad-multiprobe \
     --min-fit   30 \
     --out       pipeline_out/multiprobe
 ```
+
+`monrad-monitor --window-s` (hybrid windows) has been removed; use
+`--batch-hours` for time-based batches. `monrad-multiprobe` keeps `--window-s`
+for now.
+
+#### Fixed-duration batches (`monrad-monitor --batch-hours H`)
+
+An opt-in mode that fits one pose per batch of `H` hours (fractions allowed),
+on a grid starting at the first telescope event. Batches do not overlap and
+are **independent**: each is gated and fitted on its own data, the
+`--max-rigidity-resid-mm` / `--max-off-probe-mm` gates bootstrap from the
+batch itself (with **no bypass**: a gate leaving fewer than 3 survivors makes
+the batch under-filled), and `--max-pose-jump-mm/-deg` are rejected.
+
+- **Under-filled:** fewer than `--min-fit` inliers *after* the fit's
+  Mahalanobis outlier cut (or a bypassed cut). It merges into the **next**
+  batch; at the end of the run, or just before an acquisition gap, into the
+  **previous** one. A short last batch that is not under-filled stands alone.
+- **Gaps:** at least one batch duration without telescope data. Nothing merges
+  across a gap; an under-filled batch alone between gaps is reported as
+  `no_fit` and the run continues.
+- **Stop:** a merged batch still under-filled stops the run. Completed batches
+  are written first, then the run exits with status **2** and advises a longer
+  `--batch-hours`.
+- **Alignment:** one telescope alignment per `--align-interval-hours` window
+  (default 24), anchored at the acquisition start (not midnight), fitted from
+  each window's first 3 file pairs; windows over a mechanical limit are
+  logged. A failed window (too few usable events) uses the previous window's
+  correction (the first window uses the next one's), with a warning and the
+  borrowed label in `align_fallback`. If every window fails, the run stops
+  before any pose fit. `--alignment FILE|DIR` replaces the automatic fits.
+- **Output:** `pose_batches.csv` (`batch, utc_start, utc_end, n_merged,
+  status, n_coinc, n_inliers, t_x, t_y, theta, z_p, sig_t_x, sig_t_y,
+  sig_theta, sig_z_p, align_label, align_fallback`; `utc_start/end` span the
+  batch's telescope events, `n_coinc` counts decoded coincidences before the
+  gates, `sig_t_x/y` are centre-referenced, `theta` is in radians, `no_fit`
+  rows leave the pose empty) and `pose_batches.png` (pose against time, no
+  lines bridging gaps, `no_fit` batches shaded). No whole-run fit.
+
+RAM scales with the batch duration (the open batch plus one held back for a
+possible backward merge).
 
 #### Diagnostic figures (`--diagnostics`)
 

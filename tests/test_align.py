@@ -359,7 +359,6 @@ def test_monitor_probe_uses_saved_alignment(tmp_path: Path):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z,
         n_probe_ch=30,
         alignment_path=json_path,

@@ -4,21 +4,21 @@ Console script ``monrad-monitor``.  Streams an acquisition and emits one
 probe pose per batch, tracking the probe's position over time with
 per-batch uncertainty.
 
-Two batching modes, both driven by ``min_fit`` — the minimum number of
-coincidences *surviving the configured geometric gates* fed to
-:func:`~monrad.pose.fit_probe_pose`:
+Two batching modes:
 
-* **Count-based (default, ``window_s`` omitted).**  Buffer decoded
-  :class:`~monrad.pose.Coincidence` objects until at least ``min_fit`` are
-  collected, fit once, emit a :class:`WindowResult`, then reset.  The batch
-  timestamps come from the first and last coincidence in the batch.
-* **Hybrid (``window_s`` given).**  Each window grows until it spans at least
-  ``window_s`` seconds *and* holds at least ``min_fit`` coincidences, whichever
-  bound takes longer.  Batch timestamps are the first and last coincidence in
-  the window.
+* **Count-based (default).**  Buffer decoded
+  :class:`~monrad.pose.Coincidence` objects until at least ``min_fit``
+  coincidences *surviving the configured geometric gates* are collected, fit
+  once, emit a :class:`WindowResult`, then reset.  The batch timestamps come
+  from the first and last coincidence in the batch.  Described below and
+  implemented here.
+* **Fixed-duration batches (``--batch-hours``, opt-in).**  One pose per fixed
+  time batch on a grid starting at the first telescope event, each batch
+  fitted independently, under-filled batches merged into a neighbour.  See
+  :mod:`monrad.monitor.batches`.
 
-In both modes, once the raw batch reaches ``min_fit`` (and, in hybrid mode,
-spans ``window_s``), the configured pre-fit geometric gates
+In count-based mode, once the raw batch reaches ``min_fit``, the configured
+pre-fit geometric gates
 (``max_rigidity_resid_mm``, ``max_off_probe_mm``) run against it.  A gate only
 ever removes coincidences, so a raw batch sized to exactly ``min_fit`` can
 drop below the floor after gating; when that happens the batch keeps growing
@@ -50,6 +50,7 @@ import argparse
 import csv
 import logging
 import math
+import sys
 from dataclasses import dataclass
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -82,7 +83,6 @@ from .cli_args import (
     add_telescope_arg,
     add_tot_thresh_arg,
     add_tot_weights_arg,
-    add_window_s_arg,
     add_z_tel_arg,
     validate_chi2_track_args,
     validate_fibers_per_ribbon,
@@ -94,6 +94,11 @@ from ..diagnostics import (
     decode_steps,
     mahalanobis_step,
     require_matplotlib,
+)
+from .batches import (
+    DEFAULT_ALIGN_INTERVAL_HOURS,
+    BatchUnderfilledError,
+    monitor_batches,
 )
 from .diagnostics import WindowDiagnostics, append_rejection, skipped_step
 from .io import (
@@ -577,7 +582,6 @@ def monitor_probe(
     tel_dir: Path,
     prb_dir: Path,
     *,
-    window_s: float | None = None,
     z_tel: np.ndarray,
     n_probe_ch: int = 30,
     out_dir: Path | None = None,
@@ -598,23 +602,16 @@ def monitor_probe(
 ) -> list[WindowResult]:
     """Stream an acquisition and fit the probe pose in successive batches.
 
-    Emits one :class:`WindowResult` per batch of at least ``min_fit``
-    gate-surviving coincidences.  Only the open batch is buffered — RAM usage
-    is bounded to roughly ``RAW_CAP_MULTIPLIER * min_fit`` coincidences.
+    Count-based mode: emits one :class:`WindowResult` per batch of at least
+    ``min_fit`` gate-surviving coincidences; the timestamps come from the first
+    and last coincidence in the batch.  Only the open batch is buffered — RAM
+    usage is bounded to roughly ``RAW_CAP_MULTIPLIER * min_fit`` coincidences.
+    (Fixed-duration batches: :func:`monrad.monitor.batches.monitor_batches`.)
 
     Parameters
     ----------
     tel_dir, prb_dir:
         Acquisition directories for the telescope and probe.
-    window_s:
-        Window duration in seconds.  When ``None`` (the default), batches are
-        count-based: the timestamps come from the first and last coincidence
-        in the batch.  When given, the mode is hybrid: each window grows
-        until it spans at least ``window_s`` seconds *and* holds at least
-        ``min_fit`` gate-surviving coincidences, whichever bound takes
-        longer.  In both modes a raw batch that hasn't yet cleared
-        ``min_fit`` survivors keeps growing past its nominal size — see
-        ``min_fit`` below.
     z_tel:
         Telescope plane z-positions (mm).
     n_probe_ch:
@@ -626,8 +623,7 @@ def monitor_probe(
     min_fit:
         Minimum coincidences *surviving the configured geometric gates*
         required to fit a window.  The raw batch is first filled to
-        ``min_fit`` (count-based mode) or to ``window_s`` and ``min_fit``
-        (hybrid mode), then gated.  A gate only ever removes coincidences, so
+        ``min_fit``, then gated.  A gate only ever removes coincidences, so
         if survivors fall short, the raw batch keeps growing — pulling in one
         more raw coincidence and re-gating — until survivors clear
         ``min_fit`` or the raw batch reaches ``RAW_CAP_MULTIPLIER * min_fit``,
@@ -753,7 +749,6 @@ def monitor_probe(
     # the first window's value is a fine seed.
     z_corr = alignment.corrected_z_tel(z_tel)
 
-    window_ns = None if window_s is None else int(window_s * 1e9)
     diag = (
         WindowDiagnostics(Path(out_dir), n_probe_ch * 10.0)
         if diagnostics and out_dir is not None
@@ -772,7 +767,7 @@ def monitor_probe(
         alignment=alignment,
         n_probe_ch=n_probe_ch,
         fibers_per_ribbon=fibers_per_ribbon,
-        window_ns=window_ns,
+        window_ns=None,  # count-based; window_ns is monrad-multiprobe's --window-s
         min_fit=min_fit,
         max_rigidity_resid_mm=max_rigidity_resid_mm,
         max_off_probe_mm=max_off_probe_mm,
@@ -995,10 +990,12 @@ def _build_parser() -> argparse.ArgumentParser:
     add_min_fit_arg(
         p,
         help_suffix=(
-            "  The raw batch grows past this count (and past --window-s, if "
-            "given) whenever a gate strips it below the floor, up to "
+            "  Count-based mode: the raw batch grows past this count "
+            "whenever a gate strips it below the floor, up to "
             f"{RAW_CAP_MULTIPLIER}x --min-fit raw coincidences before the "
-            "window is dropped as contaminated."
+            "window is dropped as contaminated. --batch-hours mode: the "
+            "minimum inliers left after the fit's outlier cut for a batch "
+            "not to be under-filled."
         ),
     )
     add_min_anchor_planes_arg(p)
@@ -1020,12 +1017,30 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     add_max_pose_jump_mm_arg(p)
     add_max_pose_jump_deg_arg(p)
-    add_window_s_arg(
-        p,
-        help_suffix=(
-            "  When given, each window spans at least this long AND holds at "
-            "least --min-fit coincidences (whichever is longer)."
-        ),
+    p.add_argument(
+        "--batch-hours",
+        type=float,
+        default=None,
+        metavar="H",
+        help="Fixed-duration batch mode: fit one pose per batch of H hours "
+        "(fractions allowed) on a grid starting at the first telescope event. "
+        "Each batch is gated and fitted on its own data; an under-filled batch "
+        "(fewer than --min-fit inliers after the outlier cut) merges into the "
+        "next one, or the previous one at the end of the run or before an "
+        "acquisition gap; a merged batch still under-filled stops the run "
+        "(exit status 2). Writes pose_batches.csv/.png. Incompatible with "
+        "--max-pose-jump-mm/-deg. Omit for count-based batches of --min-fit "
+        "coincidences.",
+    )
+    p.add_argument(
+        "--align-interval-hours",
+        type=float,
+        default=DEFAULT_ALIGN_INTERVAL_HOURS,
+        metavar="H",
+        help="--batch-hours mode only: fit one telescope alignment per window "
+        "of H hours starting at the acquisition start, from the window's "
+        "first files (default: %(default)g). Ignored when --alignment is "
+        "given.",
     )
     p.add_argument(
         "--n-probe-ch",
@@ -1074,6 +1089,22 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.Namespace, set[
     for action in probe._actions:
         action.default = argparse.SUPPRESS
     explicit = set(vars(probe.parse_args(argv)).keys())
+
+    if args.batch_hours is not None:
+        if not args.batch_hours > 0:
+            parser.error(f"--batch-hours must be > 0; got {args.batch_hours}")
+        if not args.align_interval_hours > 0:
+            parser.error(
+                f"--align-interval-hours must be > 0; got {args.align_interval_hours}"
+            )
+        for flag in ("max_pose_jump_mm", "max_pose_jump_deg"):
+            if getattr(args, flag) is not None:
+                parser.error(
+                    f"--{flag.replace('_', '-')} is not available with "
+                    "--batch-hours (batches are fitted independently)"
+                )
+    elif "align_interval_hours" in explicit:
+        parser.error("--align-interval-hours needs --batch-hours")
     return args, explicit
 
 
@@ -1120,7 +1151,13 @@ def main(argv: list[str] | None = None) -> None:
         args.max_pose_jump_deg,
         _tag("max_pose_jump_deg"),
     )
-    logger.info("  window_s:            %s  %s", args.window_s, _tag("window_s"))
+    logger.info("  batch_hours:         %s  %s", args.batch_hours, _tag("batch_hours"))
+    if args.batch_hours is not None:
+        logger.info(
+            "  align_interval_hours: %s  %s",
+            args.align_interval_hours,
+            _tag("align_interval_hours"),
+        )
     logger.info("  n_probe_ch:          %s  %s", args.n_probe_ch, _tag("n_probe_ch"))
     logger.info(
         "  fibers_per_ribbon:   %s  %s",
@@ -1138,10 +1175,13 @@ def main(argv: list[str] | None = None) -> None:
     logger.info("  no_plots:            %s  %s", args.no_plots, _tag("no_plots"))
     logger.info("  diagnostics:         %s  %s", args.diagnostics, _tag("diagnostics"))
 
+    if args.batch_hours is not None:
+        _main_batches(args)
+        return
+
     results = monitor_probe(
         args.telescope,
         args.probe,
-        window_s=args.window_s,
         z_tel=np.array(args.z_tel),
         n_probe_ch=args.n_probe_ch,
         out_dir=args.out,
@@ -1169,6 +1209,59 @@ def main(argv: list[str] | None = None) -> None:
             f"  t_y={r.t_y:.1f}±{r.sigma_ty:.2f}"
             f"  z_p={r.z_p:.1f}±{r.sigma_zp:.2f} mm"
             f"  rms={r.resid_rms:.1f}"
+        )
+
+
+def _main_batches(args: argparse.Namespace) -> None:
+    """``--batch-hours`` mode.  Exits with status 2 on an under-filled stop."""
+    try:
+        results = monitor_batches(
+            args.telescope,
+            args.probe,
+            batch_hours=args.batch_hours,
+            z_tel=np.array(args.z_tel),
+            n_probe_ch=args.n_probe_ch,
+            out_dir=args.out,
+            min_fit=args.min_fit,
+            min_anchor_planes=args.min_anchor_planes,
+            max_rigidity_resid_mm=args.max_rigidity_resid_mm,
+            max_off_probe_mm=args.max_off_probe_mm,
+            tot_thresh=args.tot_thresh,
+            tot_weights=args.tot_weights,
+            fibers_per_ribbon=args.fibers_per_ribbon,
+            alignment_path=args.alignment,
+            align_interval_hours=args.align_interval_hours,
+            make_plots=not args.no_plots,
+            chi2_track=args.chi2_track,
+            max_cluster_width=args.max_cluster_width,
+            diagnostics=args.diagnostics,
+        )
+    except BatchUnderfilledError as exc:
+        _print_batches(exc.results)
+        logger.error("ERROR: %s", exc)
+        sys.exit(2)
+    except RuntimeError as exc:  # e.g. every alignment window failed
+        logger.error("ERROR: %s", exc)
+        sys.exit(1)
+    _print_batches(results)
+
+
+def _print_batches(results: list) -> None:
+    n_ok = sum(r.status == "ok" for r in results)
+    print(f"Fitted {n_ok} batch(es), {len(results) - n_ok} without a fit.")
+    for r in results:
+        span = (
+            f"  {r.utc_start:%Y-%m-%d %H:%M:%S} – {r.utc_end:%Y-%m-%d %H:%M:%S}"
+            f"  merged={r.n_merged}"
+        )
+        if r.status != "ok":
+            print(f"{span}  NO FIT  n_coinc={r.n_coinc}")
+            continue
+        print(
+            f"{span}  n_inliers={r.n_inliers}"
+            f"  t_x={r.t_x:.1f}±{r.sig_t_x:.2f}"
+            f"  t_y={r.t_y:.1f}±{r.sig_t_y:.2f}"
+            f"  z_p={r.z_p:.1f}±{r.sig_z_p:.2f} mm"
         )
 
 

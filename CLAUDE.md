@@ -44,6 +44,14 @@ python scripts/run_pipeline.py --telescope <tel_dir> --probe <prb_dir> \
 monrad-monitor @macros/monitor.args --out pipeline_out/monitor
 monrad-multiprobe @macros/multiprobe.args --out pipeline_out/multiprobe
 
+# Fixed-duration batches (opt-in; replaced monrad-monitor's --window-s, which
+# monrad-multiprobe still has): one independent fit per --batch-hours batch,
+# under-filled batches merged into a neighbour, exit 2 if a merge is still
+# under-filled. Per-window diagnostic figures with --diagnostics (also in
+# run_pipeline.py). See README.md.
+monrad-monitor @macros/monitor.args --batch-hours 1 --out pipeline_out/batches
+monrad-monitor @macros/monitor.args --diagnostics --out pipeline_out/monitor
+
 # Telescope alignment calibration + hardware-drift monitor. By default fits
 # ONE AlignmentCorrection per --interval-hours window (default 24, i.e. once
 # per day) across the ENTIRE --telescope directory, each from that window's
@@ -109,13 +117,15 @@ src/monrad/                 # each stage is a domain package; its public API is
     alignment/       # stage 4: AlignmentAccumulator, AlignmentCorrection, fit_telescope_alignment()
         accumulator.py
         io.py         #   save_alignment/load_alignment — AlignmentCorrection JSON (de)serialization
-    pose/            # stage 5: PoseFitter, PoseResult, Coincidence, fit_probe_pose()
+    pose/            # stage 5: PoseFitter, PoseResult, Coincidence, fit_probe_pose(), gate_and_fit()
         types.py      #   Coincidence, PoseResult, DecodeReport, GATE_ORDER
         optimize.py   #   fit_probe_pose() four-step optimizer + residual helpers
         fitter.py     #   PoseFitter streaming accumulator + _decode_cluster
     synthetic/       # generate() — synthetic test-data generator
         generate.py
+    diagnostics/     # --diagnostics figures (funnel, Mahalanobis, probe plane, χ²(θ), χ²(z_p))
     monitor/         # probe-position monitoring drivers (resolution, timeseries, multiprobe)
+                     #   batches.py: --batch-hours fixed-duration batches
                      #   align.py: monrad-align alignment calibration + drift monitor
 ```
 
