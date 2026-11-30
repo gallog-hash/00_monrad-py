@@ -946,8 +946,8 @@ The fitter returns a bundle, **not just four numbers**:
 (`monrad.diagnostics`): the selection funnel, the Mahalanobis distances, the
 tracks on the probe plane, χ²(θ), and a χ² profile over `z_p`. The `z_p`
 profile refits `(t_x, t_y, θ)` at each height on the final inliers with two
-weightings overlaid: the fit's own `σ² = σ_prb² + σ_tel²(z_p)` — the fit's
-objective, so its minimum is the fitted `z_p` by construction — and
+weightings, drawn in separate panels since their Δχ² scales differ widely:
+the fit's own `σ² = σ_prb² + σ_tel²(z_p)` — the fit's objective, so its minimum is the fitted `z_p` by construction — and
 probe-only `σ_prb²`, which does not grow with the extrapolation distance and
 need not share that minimum.
 

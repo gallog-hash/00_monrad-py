@@ -239,9 +239,9 @@ Needs matplotlib: `pip install monrad[plot]` (installed by `uv sync`).
 |---|---|
 | `fig1_funnel.png` | Coincidences surviving each selection step; skipped / bypassed steps are hatched and labelled |
 | `fig4_mahalanobis.png` | Mahalanobis distance of every coincidence fed to the fit (against the first LM solution), cut at 4 |
-| `fig6_probe_plane.png` | Inlier, outlier and gate-rejected tracks projected onto the probe plane, with the probe outline from `--n-probe-ch` |
+| `fig6_probe_plane.png` | Inlier, outlier and gate-rejected tracks projected onto the probe plane, with the probe outline from `--n-probe-ch`; the view is the outline plus half its side, and tracks beyond it are counted in the legend |
 | `fig8_chi2_theta.png` | The fit's coarse 1° χ²(θ) scan (probe-only weights, all coincidences before the outlier cut) |
-| `fig9_chi2_zp.png` | χ² profile over `z_p` on the final inliers, refitting `(t_x, t_y, θ)`, with the fit's own weights and probe-only weights overlaid |
+| `fig9_chi2_zp.png` | χ² profile over `z_p` on the final inliers, refitting `(t_x, t_y, θ)`: the fit's own weights (top) and probe-only weights (bottom), each panel on its own scale with its minimum marked |
 
 `run_pipeline.py` writes them to `<out>/diagnostics/` for the whole run;
 `monrad-monitor` writes one folder per window or batch, named by its UTC start

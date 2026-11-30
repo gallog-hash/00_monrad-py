@@ -40,6 +40,8 @@ _INK = "#191919"
 _INK2 = "#666666"
 _GRID = "#d9d9d9"
 _DPI = 120
+# Fig 6 view: the probe outline plus this fraction of its side on every edge.
+_PLANE_MARGIN = 0.5
 
 
 def require_matplotlib() -> None:
@@ -74,7 +76,7 @@ def _style(ax) -> None:
 
 def _save(fig, path: Path) -> None:
     fig.tight_layout()
-    fig.savefig(path, dpi=_DPI)
+    fig.savefig(path, dpi=_DPI, bbox_inches="tight")
     _plt().close(fig)
 
 
@@ -205,9 +207,21 @@ def plot_probe_plane(
     Every set is projected with the *final* pose.  Measured probe hits (u, v)
     of the inliers are drawn underneath as small grey dots, with the probe
     outline ``[0, probe_size_mm]^2`` (from ``--n-probe-ch``).
+
+    The view is fixed to the outline plus a margin (:data:`_PLANE_MARGIN`
+    times its side), so a few far-off rejects cannot shrink the probe to a
+    dot; each legend entry counts the tracks of its set that fall outside the
+    view.
     """
     plt = _plt()
-    fig, ax = plt.subplots(figsize=(7, 7))
+    L = probe_size_mm
+    m = _PLANE_MARGIN * L
+    lo, hi = -m, L + m
+
+    def _outside(p: np.ndarray) -> int:
+        return int(((p < lo) | (p > hi)).any(axis=1).sum())
+
+    fig, ax = plt.subplots(figsize=(8.5, 6.5))
     hits = np.array([[co.u, co.v] for co in pose.inliers]).reshape(-1, 2)
     ax.scatter(
         hits[:, 0], hits[:, 1], s=6, c=_INK2, alpha=0.35, lw=0, label="probe hits"
@@ -218,10 +232,15 @@ def plot_probe_plane(
         (rigidity_rejects or [], _C3, "s", "rigidity-gate rejects"),
         (off_probe_rejects or [], _C4, "^", "off-probe-gate rejects"),
     ]
+    n_out_total = 0
     for coincs, color, marker, name in sets:
         if not coincs:
             continue
         p = project_to_probe(coincs, pose)
+        n_out = _outside(p)
+        n_out_total += n_out
+        label = f"{name} ({len(coincs)}"
+        label += f"; {n_out} off view)" if n_out else ")"
         ax.scatter(
             p[:, 0],
             p[:, 1],
@@ -230,20 +249,21 @@ def plot_probe_plane(
             marker=marker,
             lw=1.0 if marker == "x" else 0,
             alpha=0.8,
-            label=f"{name} ({len(coincs)})",
+            label=label,
         )
-    L = probe_size_mm
     ax.plot([0, L, L, 0, 0], [0, 0, L, L, 0], color=_INK, lw=1.2, label="probe outline")
-    ax.set_aspect("equal", adjustable="datalim")
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
+    ax.set_aspect("equal", adjustable="box")
     ax.set_xlabel("u  [mm]  (probe frame)", color=_INK)
     ax.set_ylabel("v  [mm]  (probe frame)", color=_INK)
-    ax.set_title(
+    title = (
         f"Tracks at z_p = {pose.z_p:.1f} mm in the probe frame\n"
-        f"outline from n_probe_ch ({L:g} mm side)",
-        color=_INK,
-        fontsize=10,
-        loc="left",
+        f"outline from n_probe_ch ({L:g} mm side)"
     )
+    if n_out_total:
+        title += f"; {n_out_total} track(s) outside the view"
+    ax.set_title(title, color=_INK, fontsize=10, loc="left")
     _style(ax)
     ax.legend(fontsize=8, frameon=False, loc="upper left", bbox_to_anchor=(1.0, 1.0))
     _save(fig, path)
@@ -282,10 +302,14 @@ def plot_chi2_theta(pose: PoseResult, path: Path) -> None:
 def plot_chi2_zp(
     pose: PoseResult, path: Path, z_grid: np.ndarray | None = None
 ) -> dict[str, np.ndarray]:
-    """Profile χ²(z_p) on the final inliers, fit and probe-only weights overlaid.
+    """Profile χ²(z_p) on the final inliers, one panel per weighting.
 
-    Each curve is drawn as Δχ² from its own minimum so the two share one axis.
-    Returns ``{"z": grid, "fit": chi2, "probe": chi2}`` (raw χ², for testing).
+    Top: the fit's own weights, whose minimum is the fitted z_p by
+    construction.  Bottom: probe-only weights, whose minimum need not be.
+    Each panel has its own Δχ² axis (their scales differ by orders of
+    magnitude on real data) and marks its own grid minimum; both show the
+    fitted z_p and its ±1σ band.  Returns ``{"z": grid, "fit": chi2,
+    "probe": chi2}`` (raw χ², for testing).
     """
     plt = _plt()
     z = default_zp_grid(pose) if z_grid is None else np.asarray(z_grid, dtype=float)
@@ -293,42 +317,36 @@ def plot_chi2_zp(
     for w in ("fit", "probe"):
         out[w] = profile_chi2_zp(pose.inliers, pose, z, weights=w)
     sig = math.sqrt(abs(pose.cov[3, 3]))
-    fig, ax = plt.subplots(figsize=(7.5, 4.5))
-    if math.isfinite(sig):
-        ax.axvspan(pose.z_p - sig, pose.z_p + sig, color=_GRID, alpha=0.6, lw=0)
-    ax.plot(
-        z,
-        out["fit"] - np.nanmin(out["fit"]),
-        "-",
-        color=_C1,
-        lw=2,
-        label="fit weights σ_prb² + σ_tel²(z_p)",
-    )
-    ax.plot(
-        z,
-        out["probe"] - np.nanmin(out["probe"]),
-        "--",
-        color=_C2,
-        lw=2,
-        label="probe-only weights σ_prb²",
-    )
-    ax.axvline(
-        pose.z_p,
-        color=_INK,
-        ls=":",
-        lw=1.2,
-        label=f"fitted z_p = {pose.z_p:.1f} ± {sig:.1f} mm (band ±1σ)",
-    )
-    ax.set_xlabel("z_p  [mm]", color=_INK)
-    ax.set_ylabel("Δχ² (min over t_x, t_y, θ)", color=_INK)
-    ax.set_title(
-        f"χ² profile over probe height — {pose.n_inliers} final inliers",
+    fig, axs = plt.subplots(2, 1, figsize=(7.5, 6.5), sharex=True)
+    panels = [
+        (axs[0], "fit", "-", _C1, "fit weights σ_prb² + σ_tel²(z_p)"),
+        (axs[1], "probe", "--", _C2, "probe-only weights σ_prb²"),
+    ]
+    for ax, key, ls, color, name in panels:
+        chi2 = out[key]
+        d = chi2 - np.nanmin(chi2)
+        z_min = float(z[int(np.nanargmin(chi2))])
+        if math.isfinite(sig):
+            ax.axvspan(pose.z_p - sig, pose.z_p + sig, color=_GRID, alpha=0.6, lw=0)
+        ax.plot(z, d, ls, color=color, lw=2, label=f"{name}; minimum {z_min:.1f} mm")
+        ax.axvline(
+            pose.z_p,
+            color=_INK,
+            ls=":",
+            lw=1.2,
+            label=f"fitted z_p = {pose.z_p:.1f} ± {sig:.1f} mm (band ±1σ)",
+        )
+        ax.set_ylabel("Δχ²", color=_INK)
+        _style(ax)
+        ax.legend(fontsize=8, frameon=False, loc="upper center")
+    axs[-1].set_xlabel("z_p  [mm]", color=_INK)
+    axs[0].set_title(
+        f"χ² profile over probe height (min over t_x, t_y, θ) — "
+        f"{pose.n_inliers} final inliers",
         color=_INK,
         fontsize=10,
         loc="left",
     )
-    _style(ax)
-    ax.legend(fontsize=8, frameon=False)
     _save(fig, path)
     return out
 
