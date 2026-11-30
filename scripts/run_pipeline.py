@@ -118,13 +118,16 @@ from monrad.monitor.io import (
     validate_probe_footprint,
 )
 from monrad.diagnostics import (
+    DecodeTally,
     Funnel,
+    RigidityScores,
     decode_steps,
     gated_fit_steps,
     require_matplotlib,
     write_diagnostics,
 )
 from monrad.pose import (
+    _CHI2_TRACK,
     GATE_ORDER,
     Coincidence,
     DecodeReport,
@@ -656,9 +659,13 @@ def main() -> None:
     # (see stage5.py).  tel_q_dist[k] is the golden/cluster breakdown of
     # accepted winning triples on plane k (the winning candidate's own label).
     tel_q_dist: list[Counter] = [Counter(), Counter(), Counter()]
+    # Per-cluster χ² values and candidate counts for --diagnostics (Figs 2, 3).
+    tally = DecodeTally() if args.diagnostics else None
 
     def _on_decode(r: DecodeReport) -> None:
         gate_counts[r.reason] += 1
+        if tally is not None:
+            tally.add(r)
         if r.cand_counts is not None:
             for k in range(3):
                 cand_dist[k][_cand_bucket(r.cand_counts[k])] += 1
@@ -934,6 +941,9 @@ def main() -> None:
             probe_size_mm=probe_size_mm,
             rigidity_rejects=gated.rigidity.effective_dropped,
             off_probe_rejects=gated.off_probe.effective_dropped,
+            tally=tally,
+            chi2_cut=_CHI2_TRACK if chi2_track is None else chi2_track,
+            rigidity=RigidityScores.from_gated(gated),
         )
         print(f"  {len(written)} diagnostic figure(s) written to {diag_dir}")
 

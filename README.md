@@ -238,16 +238,21 @@ Needs matplotlib: `pip install monrad[plot]` (installed by `uv sync`).
 | File | Shows |
 |---|---|
 | `fig1_funnel.png` | Coincidences surviving each selection step; skipped / bypassed steps are hatched and labelled |
+| `fig2_candidates.png` | Clusters by number of position candidates on each telescope plane (ambiguous clusters, rejected before counting, are noted) |
+| `fig3_track_chi2.png` | Best telescope line-fit χ² per cluster (Σ over 3 planes of (r/σ)² in x and y, σ = 10 mm × cluster width / √12), passed and rejected, with the `--chi2-track` cut and a χ² curve for 2 degrees of freedom scaled to the passed count. Fixed log bins with the cut on an edge, so all windows and batches are binned alike |
 | `fig4_mahalanobis.png` | Mahalanobis distance of every coincidence fed to the fit (against the first LM solution), cut at 4 |
+| `fig5_rigidity.png` | Rigidity score of every coincidence that reached the rigidity gate, with `--max-rigidity-resid-mm` (only when the gate ran) |
 | `fig6_probe_plane.png` | Inlier, outlier and gate-rejected tracks projected onto the probe plane, with the probe outline from `--n-probe-ch`; the view is the outline plus half its side, and tracks beyond it are counted in the legend |
+| `fig7_residuals.png` | Δx, Δy (probe hit − track at `z_p`, final pose), inliers stacked under the outliers: the whole stack is before the outlier cut, blue after it |
 | `fig8_chi2_theta.png` | The fit's coarse 1° χ²(θ) scan (probe-only weights, all coincidences before the outlier cut) |
 | `fig9_chi2_zp.png` | χ² profile over `z_p` on the final inliers, refitting `(t_x, t_y, θ)`: the fit's own weights (top) and probe-only weights (bottom), each panel on its own scale with its minimum marked |
 
 `run_pipeline.py` writes them to `<out>/diagnostics/` for the whole run;
 `monrad-monitor` writes one folder per window or batch, named by its UTC start
 (`<out>/diagnostics/20220329T093800Z/`). A window or batch without a fit
-(dropped, `no_fit`, or stage 5 skipped) gets the funnel only. `--no-plots`
-is independent: it only skips the summary figure.
+(dropped, `no_fit`, or stage 5 skipped) gets only the figures that need no
+pose: the funnel, Figs 2 and 3, and Fig 5 if the rigidity gate ran.
+`--no-plots` is independent: it only skips the summary figure.
 
 Both scripts' flag lists have grown long enough that a run is easier to keep
 in a macro file than to retype: any `@path/to/file.args` argument is expanded

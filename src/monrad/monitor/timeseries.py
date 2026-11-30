@@ -66,7 +66,11 @@ from ..pose import (
     filter_off_probe,
     filter_rigidity,
     fit_probe_pose,
+    rigidity_scores,
+    split_by_score,
 )
+from ..pose import _CHI2_TRACK
+from ..pose.optimize import _MIN_COINCS
 from .cli_args import (
     MacroArgumentParser,
     add_alignment_arg,
@@ -91,6 +95,7 @@ from .cli_args import (
 from ..diagnostics import (
     Funnel,
     FunnelStep,
+    RigidityScores,
     decode_steps,
     mahalanobis_step,
     require_matplotlib,
@@ -230,6 +235,10 @@ class WindowEvent:
     rigidity_dropped: list[Coincidence] | None = None
     off_probe_dropped: list[Coincidence] | None = None
     pose: PoseResult | None = None
+    # The rigidity gate's scores and z_ref on that final pass (None when the
+    # gate did not run, or fewer than 3 coincidences reached it).
+    rigidity_scores: np.ndarray | None = None
+    rigidity_z_ref: float | None = None
 
 
 def _utc(t_ns: float) -> datetime:
@@ -300,6 +309,8 @@ class _WindowAccumulator:
         # Dropped sets of the most recent _run_gates pass (None = gate not run).
         self._last_rigidity_dropped: list[Coincidence] | None = None
         self._last_off_probe_dropped: list[Coincidence] | None = None
+        self._last_rigidity_scores: np.ndarray | None = None
+        self._last_rigidity_z_ref: float | None = None
 
     def _emit(self, status, utc_start, utc_end, pose=None) -> None:
         if self.on_window is not None:
@@ -312,6 +323,8 @@ class _WindowAccumulator:
                     rigidity_dropped=self._last_rigidity_dropped,
                     off_probe_dropped=self._last_off_probe_dropped,
                     pose=pose,
+                    rigidity_scores=self._last_rigidity_scores,
+                    rigidity_z_ref=self._last_rigidity_z_ref,
                 )
             )
 
@@ -327,6 +340,8 @@ class _WindowAccumulator:
         working = coincs
         self._last_rigidity_dropped = None
         self._last_off_probe_dropped = None
+        self._last_rigidity_scores = None
+        self._last_rigidity_z_ref = None
         if self.max_rigidity_resid_mm is not None:
             if self.prev_pose is not None:
                 z_ref = self.prev_pose.z_p
@@ -344,9 +359,18 @@ class _WindowAccumulator:
                     ).z_p
                     self.cold_start_n = len(coincs)
                 z_ref = self.cold_start_z_ref
-            working, dropped_rigid = filter_rigidity(
-                working, z_ref, self.max_rigidity_resid_mm
-            )
+            if len(working) >= _MIN_COINCS:
+                # filter_rigidity, with the scores kept for the diagnostics.
+                scores = rigidity_scores(working, z_ref)
+                working, dropped_rigid = split_by_score(
+                    working, scores, self.max_rigidity_resid_mm
+                )
+                self._last_rigidity_scores = scores
+                self._last_rigidity_z_ref = z_ref
+            else:
+                working, dropped_rigid = filter_rigidity(
+                    working, z_ref, self.max_rigidity_resid_mm
+                )
             self._last_rigidity_dropped = dropped_rigid
             if dropped_rigid:
                 logger.info(
@@ -558,6 +582,8 @@ class _WindowAccumulator:
             )
             self._last_rigidity_dropped = None
             self._last_off_probe_dropped = None
+            self._last_rigidity_scores = None
+            self._last_rigidity_z_ref = None
             self._emit("dropped_trailing", utc_start, utc_end)
         if self._footprint_warned:
             max_seen = max(self._max_u_seen, self._max_v_seen)
@@ -712,8 +738,9 @@ def monitor_probe(
     diagnostics:
         Write diagnostic figures for every closed window under
         ``<out_dir>/diagnostics/<UTC start>/`` (see
-        :mod:`monrad.monitor.diagnostics`): all five for a committed window,
-        the selection funnel only for a dropped one.  Needs ``out_dir`` and
+        :mod:`monrad.monitor.diagnostics`): all of them for a committed
+        window, only those that need no pose (funnel, candidates, track χ²,
+        rigidity score) for a dropped one.  Needs ``out_dir`` and
         matplotlib.  Fit results do not depend on it.
     """
     if diagnostics:
@@ -750,7 +777,11 @@ def monitor_probe(
     z_corr = alignment.corrected_z_tel(z_tel)
 
     diag = (
-        WindowDiagnostics(Path(out_dir), n_probe_ch * 10.0)
+        WindowDiagnostics(
+            Path(out_dir),
+            n_probe_ch * 10.0,
+            chi2_cut=_CHI2_TRACK if chi2_track is None else chi2_track,
+        )
         if diagnostics and out_dir is not None
         else None
     )
@@ -758,7 +789,7 @@ def monitor_probe(
     if diag is not None:
         on_window = _make_window_diagnostics_hook(
             diag,
-            rigidity_enabled=max_rigidity_resid_mm is not None,
+            rigidity_threshold=max_rigidity_resid_mm,
             off_probe_enabled=max_off_probe_mm is not None,
         )
 
@@ -828,7 +859,10 @@ _STATUS_NOTES = {
 
 
 def _make_window_diagnostics_hook(
-    diag: WindowDiagnostics, *, rigidity_enabled: bool, off_probe_enabled: bool
+    diag: WindowDiagnostics,
+    *,
+    rigidity_threshold: float | None,
+    off_probe_enabled: bool,
 ) -> Callable[[WindowEvent], None]:
     """Build the ``on_window`` hook that writes a count-based window's figures.
 
@@ -840,10 +874,10 @@ def _make_window_diagnostics_hook(
     """
 
     def hook(ev: WindowEvent) -> None:
-        counts = diag.take_counts()
+        tally = diag.take_tally()
         funnel = Funnel(
-            n_start=sum(counts.values()),
-            steps=decode_steps(counts),
+            n_start=tally.n_clusters,
+            steps=decode_steps(tally.reasons),
             title=(
                 f"Selection funnel — window {ev.utc_start:%Y-%m-%d %H:%M:%S} – "
                 f"{ev.utc_end:%H:%M:%S} UTC"
@@ -853,7 +887,7 @@ def _make_window_diagnostics_hook(
         if ev.status == "dropped_trailing":
             append_rejection(funnel, "end of stream", "never reached min_fit")
         else:
-            if rigidity_enabled:
+            if rigidity_threshold is not None:
                 if ev.rigidity_dropped is None:
                     funnel.steps.append(skipped_step("rigidity gate", "not run"))
                 else:
@@ -883,6 +917,14 @@ def _make_window_diagnostics_hook(
             ev.pose if ev.status == "ok" else None,
             rigidity_rejects=ev.rigidity_dropped,
             off_probe_rejects=ev.off_probe_dropped,
+            tally=tally,
+            rigidity=(
+                None
+                if ev.rigidity_scores is None or rigidity_threshold is None
+                else RigidityScores(
+                    ev.rigidity_scores, rigidity_threshold, ev.rigidity_z_ref
+                )
+            ),
         )
 
     return hook

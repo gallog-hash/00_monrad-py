@@ -2,7 +2,12 @@
 
 **Date:** 2026-11-27, **revised 2026-11-28**
 **Branch:** `main` at `a906234`
-**Status:** scope agreed; open points resolved 2026-11-30. **No code written, no tests run.**
+**Status:** all figures implemented on `feat/diagnostic-plots`: the first
+set (1, 4, 6, 8, 9) and, on 2026-11-30, the later set (2, 3, 5, 7).
+Figs 10 and 11 were implemented, then dropped by the user the same day:
+Fig 11 as redundant with Fig 7's Δx, Δy; Fig 10 as of doubtful use (its
+nested prefix fits are correlated, its σ trend follows from the full fit's
+σ, and `pose_batches.png` already shows the batch-to-batch scatter).
 **Sibling task:** `docs/handoffs/2026-11-27-batched-pose-analysis-spec.md`
 (fixed-duration batches in `monrad-monitor`). **This task is implemented
 first.**
@@ -35,21 +40,21 @@ later; the user considers all of them potentially useful.
 | # | Set | Figure | Shows | Data in current code |
 |---|---|---|---|---|
 | 1 | **first** | Selection funnel | Tracks surviving each cut | `DecodeReport.reason` / `GATE_ORDER`, tallied in `run_pipeline.py`; rigidity, off-probe and outlier drops counted separately |
-| 2 | later | Candidates per telescope plane | How often hits are ambiguous | `DecodeReport.cand_counts`; `run_pipeline.py` only keeps 0 / 1 / 2+ buckets |
-| 3 | later | Track χ² with the cut marked | Which line fits are accepted | `DecodeReport.chi2` per event; only mean and std are kept |
+| 2 | later (done) | Candidates per telescope plane | How often hits are ambiguous | `DecodeReport.cand_counts`; `run_pipeline.py` only keeps 0 / 1 / 2+ buckets |
+| 3 | later (done) | Track χ² with the cut marked | Which line fits are accepted | `DecodeReport.chi2` per event; only mean and std are kept |
 | 4 | **first** | Distance from the fit, cut at 4 | Final outlier rejection | `maha` is local to `fit_probe_pose`; not saved |
-| 5 | later | Rigidity score with threshold | Optional consistency cut (off by default) | `score` is local to `filter_rigidity`; not returned |
+| 5 | later (done) | Rigidity score with threshold | Optional consistency cut (off by default) | `score` is local to `filter_rigidity`; not returned |
 
 ### Pose reconstruction
 
 | # | Set | Figure | Shows | Data in current code |
 |---|---|---|---|---|
 | 6 | **first** | Tracks projected onto the probe plane | Kept and rejected tracks against probe hits and outline | From `PoseResult.inliers` / `.outliers` and the pose |
-| 7 | later | Δx, Δy residuals before and after the final cut | Fit quality and background tails | `residuals_x/y` cover inliers only; compute the rest |
+| 7 | later (done) | Δx, Δy residuals before and after the final cut | Fit quality and background tails | `residuals_x/y` cover inliers only; compute the rest |
 | 8 | **first** | χ² against rotation angle | How clearly θ is determined | `PoseResult.chi2_curve` |
 | 9 | **first** | χ² against height | How well the unknown `z_p` is constrained | Needs a new scan |
-| 10 | later | Pose and uncertainty against number of tracks | Convergence; informs batch duration | Needs repeated fits |
-| 11 | later | Hit-to-track distance in mm, inliers and outliers overlaid | Why the Mahalanobis cut rejects tracks that land on the probe (Fig 6): their probe hit is far from the track | `hypot` of `project_to_probe(...)` minus the measured `(u, v)`, for `PoseResult.inliers` / `.outliers` |
+| 10 | dropped | Pose and uncertainty against number of tracks | Convergence; informs batch duration | Needs repeated fits |
+| 11 | dropped | Hit-to-track distance in mm, inliers and outliers overlaid | Why the Mahalanobis cut rejects tracks that land on the probe (Fig 6): their probe hit is far from the track | `hypot` of `project_to_probe(...)` minus the measured `(u, v)`, for `PoseResult.inliers` / `.outliers` |
 
 The existing 3D plot (`run_pipeline.py --plot`) complements these.
 
@@ -174,7 +179,9 @@ All open points were settled with the user on 2026-11-30.
 4. **Monitor modes:** `--diagnostics` works in count-based and batch mode.
 5. **Number of windows:** figures for **every** committed window; no limit or
    selection flag.
-6. **Dropped / "no fit" windows:** funnel figure only.
+6. **Dropped / "no fit" windows:** funnel figure only. Since the later set,
+   also the other figures that need no pose (2, 3, and 5 when the rigidity
+   gate ran).
 7. **`--no-plots`:** stays **independent** of `--diagnostics`. It keeps its
    original meaning (skip the summary matplotlib figure, e.g.
    `pose_timeseries.png`); `--diagnostics --no-plots` is valid and writes the

@@ -40,7 +40,6 @@ import bisect
 import csv
 import logging
 import math
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -51,13 +50,22 @@ import numpy as np
 from ..alignment import AlignmentCorrection, load_alignment
 from ..diagnostics import (
     REJECTED,
+    DecodeTally,
     Funnel,
     FunnelStep,
+    RigidityScores,
     decode_steps,
     gated_fit_steps,
     require_matplotlib,
 )
-from ..pose import Coincidence, DecodeReport, GatedFit, PoseFitter, gate_and_fit
+from ..pose import (
+    _CHI2_TRACK,
+    Coincidence,
+    DecodeReport,
+    GatedFit,
+    PoseFitter,
+    gate_and_fit,
+)
 from ..timing import reconstruct_stream
 from .diagnostics import WindowDiagnostics
 from .io import (
@@ -149,7 +157,7 @@ class Piece:
     t_first: int
     t_last: int
     coincs: list[Coincidence] = field(default_factory=list)
-    counts: Counter = field(default_factory=Counter)  # DecodeReport reasons
+    tally: DecodeTally = field(default_factory=DecodeTally)  # its DecodeReports
 
 
 @dataclass
@@ -163,10 +171,10 @@ class Batch:
         return [co for p in self.pieces for co in p.coincs]
 
     @property
-    def counts(self) -> Counter:
-        total: Counter = Counter()
+    def tally(self) -> DecodeTally:
+        total = DecodeTally()
         for p in self.pieces:
-            total.update(p.counts)
+            total.update(p.tally)
         return total
 
     @property
@@ -444,10 +452,10 @@ def _distinct(values) -> list[str]:
 
 
 def _batch_funnel(batch: Batch, status: str, min_fit: int) -> Funnel:
-    counts = batch.counts
+    reasons = batch.tally.reasons
     funnel = Funnel(
-        n_start=sum(counts.values()),
-        steps=decode_steps(counts),
+        n_start=sum(reasons.values()),
+        steps=decode_steps(reasons),
         title=(
             f"Selection funnel — batch {_utc(batch.t_first):%Y-%m-%d %H:%M:%S} – "
             f"{_utc(batch.t_last):%Y-%m-%d %H:%M:%S} UTC"
@@ -556,7 +564,11 @@ def monitor_batches(
     # ── Streaming state ──────────────────────────────────────────────────
     grid = TelescopeGrid(batch_ns)
     diag = (
-        WindowDiagnostics(Path(out_dir), probe_size_mm)
+        WindowDiagnostics(
+            Path(out_dir),
+            probe_size_mm,
+            chi2_cut=_CHI2_TRACK if chi2_track is None else chi2_track,
+        )
         if diagnostics and out_dir is not None
         else None
     )
@@ -569,7 +581,7 @@ def monitor_batches(
 
     def on_decode(report: DecodeReport) -> None:
         if last_piece[0] is not None:
-            last_piece[0].counts[report.reason] += 1
+            last_piece[0].tally.add(report)
 
     def fit(batch: Batch) -> None:
         g = gate_and_fit(
@@ -695,6 +707,8 @@ def _write_batch_diagnostics(
         g.pose if (g is not None and status == STATUS_OK) else None,
         rigidity_rejects=None if g is None else g.rigidity.dropped,
         off_probe_rejects=None if g is None else g.off_probe.dropped,
+        tally=batch.tally,
+        rigidity=None if g is None else RigidityScores.from_gated(g),
     )
 
 

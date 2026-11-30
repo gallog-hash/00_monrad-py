@@ -123,7 +123,8 @@ src/monrad/                 # each stage is a domain package; its public API is
         fitter.py     #   PoseFitter streaming accumulator + _decode_cluster
     synthetic/       # generate() — synthetic test-data generator
         generate.py
-    diagnostics/     # --diagnostics figures (funnel, Mahalanobis, probe plane, χ²(θ), χ²(z_p))
+    diagnostics/     # --diagnostics figures 1-9 (funnel, decode tally, gate cuts, residuals,
+                     #   probe plane, χ²(θ), χ²(z_p))
     monitor/         # probe-position monitoring drivers (resolution, timeseries, multiprobe)
                      #   batches.py: --batch-hours fixed-duration batches
                      #   align.py: monrad-align alignment calibration + drift monitor

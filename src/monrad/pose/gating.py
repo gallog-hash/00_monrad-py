@@ -29,7 +29,13 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..alignment import AlignmentCorrection
-from .optimize import _MIN_COINCS, filter_off_probe, filter_rigidity, fit_probe_pose
+from .optimize import (
+    _MIN_COINCS,
+    filter_off_probe,
+    fit_probe_pose,
+    rigidity_scores,
+    split_by_score,
+)
 from .types import Coincidence, PoseResult
 
 
@@ -45,6 +51,10 @@ class GateOutcome:
               ``dropped`` then lists what the gate *would* have dropped.
     dropped   coincidences the gate rejected (empty if disabled / skipped).
     n_in      coincidences that reached the gate.
+    threshold the gate's threshold (``None`` when disabled).
+    scores    rigidity gate only: the per-coincidence score the threshold was
+              applied to, in the order the coincidences reached the gate
+              (``None`` unless the gate ran).
     """
 
     enabled: bool = False
@@ -52,6 +62,8 @@ class GateOutcome:
     bypassed: bool = False
     dropped: list[Coincidence] = field(default_factory=list)
     n_in: int = 0
+    threshold: float | None = None
+    scores: np.ndarray | None = None
 
     @property
     def n_dropped_effective(self) -> int:
@@ -125,7 +137,9 @@ def gate_and_fit(
     min_fit = max(min_fit, _MIN_COINCS)
 
     # ── Rigidity gate, z_ref bootstrapped from an unfiltered fit ──────────
-    rigidity = GateOutcome(enabled=max_rigidity_resid_mm is not None)
+    rigidity = GateOutcome(
+        enabled=max_rigidity_resid_mm is not None, threshold=max_rigidity_resid_mm
+    )
     z_ref: float | None = None
     if max_rigidity_resid_mm is not None:
         rigidity.n_in = len(working)
@@ -133,7 +147,11 @@ def gate_and_fit(
             rigidity.skipped = True
         else:
             z_ref = fit_probe_pose(working, z_corr, alignment).z_p
-            kept, dropped = filter_rigidity(working, z_ref, max_rigidity_resid_mm)
+            # filter_rigidity, with the scores kept for the diagnostics.
+            rigidity.scores = rigidity_scores(working, z_ref)
+            kept, dropped = split_by_score(
+                working, rigidity.scores, max_rigidity_resid_mm
+            )
             rigidity.dropped = dropped
             if len(kept) >= _MIN_COINCS or not allow_bypass:
                 working = kept
@@ -141,7 +159,9 @@ def gate_and_fit(
                 rigidity.bypassed = True
 
     # ── Off-probe gate, reference pose bootstrapped from the gated set ────
-    off_probe = GateOutcome(enabled=max_off_probe_mm is not None)
+    off_probe = GateOutcome(
+        enabled=max_off_probe_mm is not None, threshold=max_off_probe_mm
+    )
     ref_pose: PoseResult | None = None
     if max_off_probe_mm is not None:
         off_probe.n_in = len(working)

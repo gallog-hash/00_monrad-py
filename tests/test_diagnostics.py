@@ -1,6 +1,7 @@
 """Tests for the shared gate-and-fit function and the diagnostic figures.
 
-docs/handoffs/2026-11-27-diagnostic-plots-spec.md, steps 1-3.  All synthetic:
+docs/handoffs/2026-11-27-diagnostic-plots-spec.md: steps 1-3 and the
+later figures (2, 3, 5, 7).  All synthetic:
 hand-built coincidences for the library pieces, ``monrad.synthetic.generate``
 for the end-to-end monitor check.
 """
@@ -14,29 +15,39 @@ import pytest
 from monrad.alignment import AlignmentCorrection
 from monrad.diagnostics import (
     BYPASSED,
+    FIG_CANDIDATES,
     FIG_CHI2_THETA,
     FIG_CHI2_ZP,
     FIG_FUNNEL,
     FIG_MAHALANOBIS,
     FIG_PROBE_PLANE,
+    FIG_RESIDUALS,
+    FIG_RIGIDITY,
+    FIG_TRACK_CHI2,
     SKIPPED,
+    DecodeTally,
     Funnel,
+    RigidityScores,
     decode_steps,
     default_zp_grid,
     gated_fit_steps,
+    hit_track_residuals,
     profile_chi2_zp,
     project_to_probe,
     write_diagnostics,
 )
+from monrad.diagnostics.figures import chi2_bin_edges
 from monrad.monitor.diagnostics import window_dir_name
 from monrad.monitor.timeseries import monitor_probe
 from monrad.pose import (
     Coincidence,
+    DecodeReport,
     PoseFitter,
     filter_off_probe,
     filter_rigidity,
     fit_probe_pose,
     gate_and_fit,
+    rigidity_scores,
 )
 from monrad.synthetic.generate import Z_TEL, generate
 
@@ -248,28 +259,112 @@ def test_project_to_probe_inverts_the_pose():
 # ── Figures ─────────────────────────────────────────────────────────────────
 
 
+def _tally() -> DecodeTally:
+    t = DecodeTally()
+    rng = np.random.default_rng(5)
+    for _ in range(5):
+        t.add(DecodeReport(False, "ambiguous_cluster", None, None, None))
+    for i in range(200):
+        chi2 = float(rng.exponential(1.0))
+        t.add(DecodeReport(True, "accepted", (1, 1 + i % 3, 1), chi2, "golden"))
+    for _ in range(10):
+        t.add(DecodeReport(False, "chi2_track_cut", (2, 7, 1), 50.0, None))
+    return t
+
+
 def test_write_diagnostics_files(tmp_path):
     pytest.importorskip("matplotlib")
     g = gate_and_fit(
         _coincs(), _Z, _ALIGN, probe_size_mm=400.0, max_rigidity_resid_mm=100.0
     )
-    f = Funnel(
-        n_start=210, steps=decode_steps(Counter(accepted=200, chi2_track_cut=10))
-    )
+    tally = _tally()
+    f = Funnel(n_start=tally.n_clusters, steps=decode_steps(tally.reasons))
     f.steps += gated_fit_steps(g)
+    rig = RigidityScores.from_gated(g)
     written = write_diagnostics(
         tmp_path / "full",
         f,
         g.pose,
         probe_size_mm=400.0,
         rigidity_rejects=g.rigidity.effective_dropped,
+        tally=tally,
+        chi2_cut=4.0,
+        rigidity=rig,
     )
     assert sorted(p.name for p in written) == sorted(
-        [FIG_FUNNEL, FIG_MAHALANOBIS, FIG_PROBE_PLANE, FIG_CHI2_THETA, FIG_CHI2_ZP]
+        [
+            FIG_FUNNEL,
+            FIG_CANDIDATES,
+            FIG_TRACK_CHI2,
+            FIG_MAHALANOBIS,
+            FIG_RIGIDITY,
+            FIG_PROBE_PLANE,
+            FIG_RESIDUALS,
+            FIG_CHI2_THETA,
+            FIG_CHI2_ZP,
+        ]
     )
     assert all(p.stat().st_size > 0 for p in written)
     only = write_diagnostics(tmp_path / "nofit", f, None, probe_size_mm=400.0)
     assert [p.name for p in only] == [FIG_FUNNEL]
+    # Without a pose, the figures that need none are still drawn.
+    nopose = write_diagnostics(
+        tmp_path / "nopose", f, None, probe_size_mm=400.0, tally=tally, rigidity=rig
+    )
+    assert sorted(p.name for p in nopose) == sorted(
+        [FIG_FUNNEL, FIG_CANDIDATES, FIG_TRACK_CHI2, FIG_RIGIDITY]
+    )
+
+
+# ── Decode tally, rigidity scores, residuals ────────────────────────────────
+
+
+def test_decode_tally_counts_and_merges():
+    t = _tally()
+    assert t.n_clusters == 215
+    assert t.n_with_candidates == 210  # ambiguous clusters carry no counts
+    assert t.cand[1][5] == 10  # 7 candidates go to the "5+" bucket
+    assert len(t.chi2_pass) == 200 and t.chi2_fail == [50.0] * 10
+    both = DecodeTally()
+    both.update(t)
+    both.update(t)
+    assert both.n_clusters == 430 and both.cand[0][2] == 20
+    assert len(both.chi2_fail) == 20
+
+
+def test_rigidity_scores_reproduce_the_gate():
+    coincs = _coincs()
+    z_ref = fit_probe_pose(coincs, _Z, _ALIGN).z_p
+    scores = rigidity_scores(coincs, z_ref)
+    kept, dropped = filter_rigidity(coincs, z_ref, 100.0)
+    assert [co for co, sc in zip(coincs, scores) if sc > 100.0] == dropped
+    g = gate_and_fit(
+        coincs, _Z, _ALIGN, probe_size_mm=400.0, max_rigidity_resid_mm=100.0
+    )
+    assert g.rigidity.threshold == 100.0
+    assert np.array_equal(g.rigidity.scores, scores)
+    assert g.rigidity.dropped == dropped
+
+
+def test_hit_track_residuals_match_the_fit():
+    pose = fit_probe_pose(_coincs(), _Z, _ALIGN)
+    dx, dy = hit_track_residuals(pose.inliers, pose)
+    np.testing.assert_allclose(dx, pose.residuals_x)
+    np.testing.assert_allclose(dy, pose.residuals_y)
+    # Outliers are far from their tracks; the distance is frame-independent.
+    ox, oy = hit_track_residuals(pose.outliers, pose)
+    assert np.median(np.hypot(ox, oy)) > 5 * np.median(np.hypot(dx, dy))
+    uv = project_to_probe(pose.outliers, pose)
+    hits = np.array([[co.u, co.v] for co in pose.outliers])
+    np.testing.assert_allclose(np.hypot(*(uv - hits).T), np.hypot(ox, oy))
+
+
+def test_chi2_bin_edges_are_fixed_and_hold_the_cut():
+    e = chi2_bin_edges(4.0)
+    assert np.array_equal(e, chi2_bin_edges(4.0))  # independent of the data
+    assert np.isclose(e, 4.0).sum() == 1  # the cut is a bin edge
+    assert e[0] == pytest.approx(4e-4) and e[-1] == pytest.approx(4e4)
+    np.testing.assert_allclose(np.diff(np.log10(e)), 0.1)
 
 
 # ── monrad-monitor --diagnostics (count-based mode) ─────────────────────────
@@ -308,7 +403,18 @@ def test_monitor_diagnostics_do_not_change_results(synth_dirs, tmp_path):
     root = tmp_path / "b" / "diagnostics"
     for r in diag:
         d = root / window_dir_name(r.utc_start)
-        assert (d / FIG_FUNNEL).exists() and (d / FIG_CHI2_ZP).exists()
+        for name in (
+            FIG_FUNNEL,
+            FIG_CANDIDATES,
+            FIG_TRACK_CHI2,
+            FIG_CHI2_ZP,
+            FIG_RESIDUALS,
+        ):
+            assert (d / name).exists(), (d, name)
+    # The rigidity gate ran on at least one committed window.
+    assert any(
+        (root / window_dir_name(r.utc_start) / FIG_RIGIDITY).exists() for r in diag
+    )
     assert not (tmp_path / "a" / "diagnostics").exists()
 
 

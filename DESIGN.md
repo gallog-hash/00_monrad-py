@@ -943,8 +943,12 @@ The fitter returns a bundle, **not just four numbers**:
   alone cannot tell "no rejects" from "bypassed").
 
 `--diagnostics` (`run_pipeline.py`, `monrad-monitor`) draws these as figures
-(`monrad.diagnostics`): the selection funnel, the Mahalanobis distances, the
-tracks on the probe plane, χ²(θ), and a χ² profile over `z_p`. The `z_p`
+(`monrad.diagnostics`): the selection funnel, position candidates per
+telescope plane, the track χ² with its cut (fixed bins, against a χ² with
+2 degrees of freedom: one per axis for a straight line through 3 planes), the Mahalanobis distances, the
+rigidity scores (`rigidity_scores()`, the values `filter_rigidity()` cuts
+on), the tracks on the probe plane, Δx/Δy residuals before and after the
+outlier cut, χ²(θ), and a χ² profile over `z_p`. The `z_p`
 profile refits `(t_x, t_y, θ)` at each height on the final inliers with two
 weightings, drawn in separate panels since their Δχ² scales differ widely:
 the fit's own `σ² = σ_prb² + σ_tel²(z_p)` — the fit's objective, so its minimum is the fitted `z_p` by construction — and
