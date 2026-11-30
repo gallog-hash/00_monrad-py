@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-27, **revised 2026-11-28**
 **Branch:** `main` at `a906234`
-**Status:** scope agreed. **No code written, no tests run.**
+**Status:** scope agreed; open points resolved 2026-11-30. **No code written, no tests run.**
 **Sibling task:** `docs/handoffs/2026-11-27-batched-pose-analysis-spec.md`
 (fixed-duration batches in `monrad-monitor`). **This task is implemented
 first.**
@@ -145,23 +145,33 @@ before relying on them.
   (scripts are not importable by the test suite). Figure functions take
   coincidences and a pose, so both programs can call them.
 
-## Open points
+## Resolved decisions (2026-11-30)
 
-The "assumed" items were not discussed; confirm them before implementing.
+All open points were settled with the user on 2026-11-30.
 
-1. Flag name, output file names and format, and the per-window folder layout.
-2. Whether to add optional matplotlib as a packaging extra.
-3. Fig 9 weighting choice (see above).
-4. `monrad-monitor --diagnostics`: assumed to work in count-based and later
-   batch mode. `--window-s` needs no dedicated support, as it will be removed.
-5. Five figures per window can mean many files in count-based mode. Whether to
-   limit or select windows.
-6. Dropped or "no fit" windows: assumed to get the funnel only.
-7. `--diagnostics` with `--no-plots`: assumed to be rejected as contradictory.
-8. `monrad-multiprobe`: assumed out of scope (not requested).
-
-The first set does not test the 30-coincidence batch minimum; figure 10 or the
-resolution study in `monitor/resolution.py` would.
+1. **Flag and layout:** `--diagnostics`, PNG files under `<out>/diagnostics/`.
+   `run_pipeline.py` writes `fig1_funnel.png`, `fig4_mahalanobis.png`,
+   `fig6_probe_plane.png`, `fig8_chi2_theta.png`, `fig9_chi2_zp.png` there;
+   `monrad-monitor` writes the same names in one subfolder per window, named
+   by the window's UTC start (e.g. `diagnostics/20220329T093800Z/`).
+2. **Packaging:** make `scipy` a runtime dependency (it is already imported by
+   `pose/optimize.py`). Add an optional extra
+   `[project.optional-dependencies] plot = ["matplotlib>=3.7"]`; keep it in the
+   `dev` group too. `--diagnostics` without matplotlib fails up front with a
+   clear "install monrad[plot]" message.
+3. **Fig 9 weighting:** overlay **both** curves: the fit's own z-dependent
+   weights and probe-only weights, each profiling `(t_x, t_y, θ)` over `z_p`
+   on the final inliers. Mark the fitted `z_p` and ±1σ; the fit-weight curve's
+   minimum must match the fitted `z_p` (test this).
+4. **Monitor modes:** `--diagnostics` works in count-based and batch mode.
+5. **Number of windows:** figures for **every** committed window; no limit or
+   selection flag.
+6. **Dropped / "no fit" windows:** funnel figure only.
+7. **`--no-plots`:** stays **independent** of `--diagnostics`. It keeps its
+   original meaning (skip the summary matplotlib figure, e.g.
+   `pose_timeseries.png`); `--diagnostics --no-plots` is valid and writes the
+   CSV plus the per-window figures. Do not reject the combination.
+8. **`monrad-multiprobe`:** out of scope.
 
 ## Related findings
 
@@ -185,17 +195,21 @@ identical with and without the flag, in both programs. Run `uv run pytest`,
 `../militello_20220329` (relative to the repo root; about 2.0 GB), inspected
 2026-11-27 by listing only, **nothing run**:
 
-- `Base/` (telescope) and `Probe_0/` (probe), each with `GPS/`, `TRK/`
-  (position `*.bin`) and `Header/` (one `*_header.txt`) subdirectories.
+- `Base/` (telescope) and `Probe_0/` (probe), each a **flat** directory with
+  one `*_header.txt` and its `*_GPS.bin` / `*.bin` pairs side by side, the
+  layout `load_detector` / `find_file_pairs` expect. Pass them directly as
+  `--telescope ../militello_20220329/Base --probe ../militello_20220329/Probe_0`.
+  (Checked 2026-11-30 on this machine; on other machines the user arranges the
+  files in this flat layout themselves. No loader support for other layouts
+  is needed.)
 - 620 matched GPS/position pairs per detector; file names span
   2022-03-29 09:38 to 2022-03-31 13:14 with no name gap over 10 minutes (about
   51.5 h, so two full 24 h alignment windows plus a short third).
-- **The loader cannot read this layout:** `load_detector` / `find_file_pairs`
-  expect headers and file pairs together in one directory. For a first run,
-  build a flat directory of symlinks outside the dataset; do not move or modify
-  the data. Native support for the layout was not requested.
-- **Unknown, ask the user:** `--z-tel`, `--n-probe-ch` and
-  `--fibers-per-ribbon` for this setup.
+- **Settings (confirmed by the user 2026-11-30):** `--z-tel 0 -1350 -630
+  --n-probe-ch 40 --fibers-per-ribbon 10`, the same setup as Militello
+  2022-03-31 and testMili 2022-09-05. Adding `--max-rigidity-resid-mm 100
+  --max-off-probe-mm 50` was previously found to increase the number of
+  surviving coincidences; use them for real-data runs.
 
 ## Suggested skills
 

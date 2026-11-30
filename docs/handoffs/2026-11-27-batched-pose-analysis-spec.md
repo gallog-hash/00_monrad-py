@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-27, **revised 2026-11-28**
 **Branch:** `main` at `a906234`
-**Status:** requirements agreed. **No code written, no tests run.** Implement
+**Status:** requirements agreed; open points resolved 2026-11-30. **No code written, no tests run.** Implement
 **after** the diagnostic plots (see "Chosen implementation order").
 **Sibling task:** `docs/handoffs/2026-11-27-diagnostic-plots-spec.md`
 
@@ -163,26 +163,33 @@ Read from the code; verify before relying on them.
 - `generate()` writes one file pair per detector; multi-file, long-duration and
   gap tests need new fixtures (reported by the planning agent).
 
-## Open points
+## Resolved decisions (2026-11-30)
 
-The "assumed" items were not discussed; confirm them before implementing.
+All open points were settled with the user on 2026-11-30.
 
-1. Flag names (batch duration, alignment interval), output file names and CSV
-   columns. Fractional hours are assumed to be allowed.
-2. `--max-pose-jump-mm` / `-deg` in batch mode: assumed to be rejected.
-3. `--max-rigidity-resid-mm` / `--max-off-probe-mm` in batch mode: assumed
-   allowed. A gate leaving fewer than 3 survivors is assumed to make the batch
-   under-filled, whereas `run_pipeline.py` bypasses such a gate.
-4. `--min-fit` in batch mode: assumed to set the under-filled threshold
-   (default 30).
-5. `--alignment` in batch mode: assumed to replace the automatic per-window fit.
-6. A short last batch that has at least 30 inliers: assumed to stand alone.
-7. An under-filled batch just before a gap: assumed to merge into the previous
-   batch on the same side, like a last batch.
-8. Which neighbour a failed alignment window borrows when both exist.
-9. Every alignment window failed: assumed to be an error that stops the run.
-10. Exit status of the "merged batch still under-filled" stop (assumed
-    non-zero).
+1. **Names:** `--batch-hours H` (float, fractional hours allowed) and
+   `--align-interval-hours H` (default 24). Output `pose_batches.csv` and
+   `pose_batches.png`, separate from count-based `pose_timeseries.*`. CSV
+   columns: `batch, utc_start, utc_end, n_merged, status` (`ok` | `no_fit`)`,
+   n_coinc, n_inliers, t_x, t_y, theta, z_p, sig_t_x, sig_t_y, sig_theta,
+   sig_z_p, align_label, align_fallback`.
+2. **`--max-pose-jump-mm` / `-deg`:** rejected in batch mode.
+3. **`--max-rigidity-resid-mm` / `--max-off-probe-mm`:** allowed, bootstrapped
+   within the batch. A gate leaving fewer than 3 survivors makes the batch
+   under-filled (merge / stop); **no bypass**, unlike `run_pipeline.py`.
+4. **`--min-fit`:** sets the under-filled threshold, counted after the outlier
+   cut (default 30).
+5. **`--alignment`:** a user-supplied file or directory replaces the automatic
+   per-window alignment fit.
+6. **Short last batch with ≥ `min_fit` inliers:** stands alone.
+7. **Under-filled batch just before a gap:** merges into the previous batch on
+   the same side, like a last batch.
+8. **Failed alignment window:** borrows the **previous** window's correction;
+   only the first window borrows from the next. Warn, and record the borrowed
+   label in `align_fallback`.
+9. **Every alignment window failed:** error, stop before any pose fit.
+10. **"Merged batch still under-filled" stop:** save completed batches, then
+    exit with status **2** and the enlarge-the-batch advice.
 
 ## Chosen implementation order
 
@@ -225,17 +232,21 @@ needed urgently.
 `../militello_20220329` (relative to the repo root; about 2.0 GB), inspected
 2026-11-27 by listing only, **nothing run**:
 
-- `Base/` (telescope) and `Probe_0/` (probe), each with `GPS/`, `TRK/`
-  (position `*.bin`) and `Header/` (one `*_header.txt`) subdirectories.
+- `Base/` (telescope) and `Probe_0/` (probe), each a **flat** directory with
+  one `*_header.txt` and its `*_GPS.bin` / `*.bin` pairs side by side, the
+  layout `load_detector` / `find_file_pairs` expect. Pass them directly as
+  `--telescope ../militello_20220329/Base --probe ../militello_20220329/Probe_0`.
+  (Checked 2026-11-30 on this machine; on other machines the user arranges the
+  files in this flat layout themselves. No loader support for other layouts
+  is needed.)
 - 620 matched GPS/position pairs per detector; file names span
   2022-03-29 09:38 to 2022-03-31 13:14 with no name gap over 10 minutes (about
   51.5 h, so two full 24 h alignment windows plus a short third).
-- **The loader cannot read this layout:** `load_detector` / `find_file_pairs`
-  expect headers and file pairs together in one directory. For a first run,
-  build a flat directory of symlinks outside the dataset; do not move or modify
-  the data. Native support for the layout was not requested.
-- **Unknown, ask the user:** `--z-tel`, `--n-probe-ch` and
-  `--fibers-per-ribbon` for this setup.
+- **Settings (confirmed by the user 2026-11-30):** `--z-tel 0 -1350 -630
+  --n-probe-ch 40 --fibers-per-ribbon 10`, the same setup as Militello
+  2022-03-31 and testMili 2022-09-05. Adding `--max-rigidity-resid-mm 100
+  --max-off-probe-mm 50` was previously found to increase the number of
+  surviving coincidences; use them for real-data runs.
 
 ## Suggested skills
 
