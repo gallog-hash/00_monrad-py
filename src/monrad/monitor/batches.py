@@ -773,18 +773,31 @@ def plot_batches(results: list[BatchResult], path: Path) -> None:
         ),
     ]
     fig, axs = plt.subplots(len(panels), 1, figsize=(10, 9), sharex=True)
-    for ax, (lbl, vs, ss) in zip(axs, panels):
+    for i, (ax, (lbl, vs, ss)) in enumerate(zip(axs, panels)):
+        if i % 2:  # banded panels, like the rows of a table
+            ax.set_facecolor("#f2f2f2")
+        # Horizontal bar: the batch's coverage, no caps.  Vertical bar: ±1σ,
+        # capped.  Two calls, since capsize applies to both bars of one call.
+        ax.errorbar(
+            mid,
+            vs,
+            xerr=half,
+            fmt="none",
+            ecolor="#257de0",
+            elinewidth=1,
+            capsize=0,
+        )
         ax.errorbar(
             mid,
             vs,
             yerr=ss,
-            xerr=half,
             fmt="o",
             ms=4,
             color="#257de0",
             ecolor="#257de0",
             elinewidth=1,
-            capsize=0,
+            capsize=4,
+            capthick=1,
         )
         for r in bad:
             ax.axvspan(r.utc_start, r.utc_end, color="#f47230", alpha=0.25, lw=0)
