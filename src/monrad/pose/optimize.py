@@ -433,7 +433,8 @@ def fit_probe_pose(
     mask = maha <= _MAHAL_CUT
     inliers = [co for co, m in zip(coincs, mask) if m]
     outliers = [co for co, m in zip(coincs, mask) if not m]
-    if len(inliers) < 3:
+    cut_bypassed = len(inliers) < 3
+    if cut_bypassed:
         inliers = list(coincs)  # fallback: keep all
         outliers = []  # cut bypassed — nothing was rejected
     n_inliers = len(inliers)
@@ -486,4 +487,6 @@ def fit_probe_pose(
         half_params=half_params,
         inliers=inliers,
         outliers=outliers,
+        mahalanobis=maha,
+        outlier_cut_bypassed=cut_bypassed,
     )

@@ -186,6 +186,27 @@ monrad-multiprobe \
     --out       pipeline_out/multiprobe
 ```
 
+#### Diagnostic figures (`--diagnostics`)
+
+`monrad-monitor --diagnostics` (both modes) and `scripts/run_pipeline.py
+--diagnostics` write PNG figures that show how tracks are filtered and the
+pose is reconstructed. Fit results are identical with and without the flag.
+Needs matplotlib: `pip install monrad[plot]` (installed by `uv sync`).
+
+| File | Shows |
+|---|---|
+| `fig1_funnel.png` | Coincidences surviving each selection step; skipped / bypassed steps are hatched and labelled |
+| `fig4_mahalanobis.png` | Mahalanobis distance of every coincidence fed to the fit (against the first LM solution), cut at 4 |
+| `fig6_probe_plane.png` | Inlier, outlier and gate-rejected tracks projected onto the probe plane, with the probe outline from `--n-probe-ch` |
+| `fig8_chi2_theta.png` | The fit's coarse 1° χ²(θ) scan (probe-only weights, all coincidences before the outlier cut) |
+| `fig9_chi2_zp.png` | χ² profile over `z_p` on the final inliers, refitting `(t_x, t_y, θ)`, with the fit's own weights and probe-only weights overlaid |
+
+`run_pipeline.py` writes them to `<out>/diagnostics/` for the whole run;
+`monrad-monitor` writes one folder per window or batch, named by its UTC start
+(`<out>/diagnostics/20220329T093800Z/`). A window or batch without a fit
+(dropped, `no_fit`, or stage 5 skipped) gets the funnel only. `--no-plots`
+is independent: it only skips the summary figure.
+
 Both scripts' flag lists have grown long enough that a run is easier to keep
 in a macro file than to retype: any `@path/to/file.args` argument is expanded
 as one flag per line (`#` comments and blank lines ignored), and flags typed

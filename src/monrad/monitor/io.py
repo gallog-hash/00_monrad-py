@@ -10,7 +10,7 @@ carrying their own copy.
 import json
 import math
 from collections import Counter, OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,7 +21,7 @@ import numpy as np
 from ..alignment import AlignmentAccumulator, AlignmentCorrection, load_alignment
 from ..coincidence import coincidence_stream
 from ..decoders.position import POS_HALF_BITS
-from ..pose import Coincidence, PoseFitter
+from ..pose import Coincidence, DecodeReport, PoseFitter
 from ..reconstruction import decode_position
 from ..synthetic.generate import STRIP_MM
 from ..timing import (
@@ -493,6 +493,7 @@ def stream_coincidences(
     fibers_per_ribbon: int = POS_HALF_BITS,
     chi2_track: float | None = None,
     max_cluster_width: int | None = None,
+    on_decode: Callable[[DecodeReport], None] | None = None,
 ) -> Iterator[Coincidence]:
     """Yield decoded probe–telescope coincidences for one acquisition.
 
@@ -521,6 +522,11 @@ def stream_coincidences(
     alignment file's name, for provenance in the monitoring CSV output. When
     ``schedule`` is given, each cluster's label instead comes from
     ``schedule.label_at()`` and this parameter is unused.
+
+    on_decode : optional callback passed to ``PoseFitter``; called with one
+    :class:`~monrad.pose.DecodeReport` per cluster, *before* that cluster's
+    coincidence (if accepted) is yielded.
+
     """
     fitter = PoseFitter(
         tel_z=z_tel,
@@ -535,6 +541,7 @@ def stream_coincidences(
         prb_fibers_per_ribbon=fibers_per_ribbon,
         chi2_track=chi2_track,
         max_cluster_width=max_cluster_width,
+        on_decode=on_decode,
     )
     label = alignment_label
     tel_stream = reconstruct_stream(tel.gps_paths, tel.pos_paths, tel.utc0, tel.f0)

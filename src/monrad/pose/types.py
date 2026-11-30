@@ -161,3 +161,12 @@ class PoseResult:
     # diagnostics can render the LM-polish-removed tracks distinctly from the
     # inliers (DESIGN.md §8.7).  Empty when the cut was bypassed (the
     # len(inliers) < 3 fallback keeps all coincidences).
+    mahalanobis: np.ndarray = field(default_factory=lambda: np.empty(0))
+    # (n_fed,) Mahalanobis distance of every coincidence fed to the fit, in
+    # input order, against the *first* LM solution — the values the d > 4
+    # cut was actually applied to (recomputing them from the final, refit
+    # pose would not reproduce the cut).
+    outlier_cut_bypassed: bool = False
+    # True when fewer than 3 coincidences passed the cut, so all were kept
+    # and reported as inliers: an empty `outliers` alone cannot tell "no
+    # rejects" from "cut bypassed", and n_inliers is then not a cut result.

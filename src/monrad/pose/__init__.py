@@ -20,6 +20,11 @@ from .optimize import (
     _tel_line_fit as _tel_line_fit,
     _MIN_COINCS as _MIN_COINCS,
 )
+from .gating import (
+    GatedFit as GatedFit,
+    GateOutcome as GateOutcome,
+    gate_and_fit as gate_and_fit,
+)
 from .fitter import (
     PoseFitter as PoseFitter,
     _CHI2_TRACK as _CHI2_TRACK,
