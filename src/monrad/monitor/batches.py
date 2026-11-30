@@ -8,7 +8,8 @@ One probe pose is fitted per fixed time batch.  The rules
 * **Gaps.**  At least one batch duration with no telescope event is an
   acquisition gap.  A grid cell is split at a gap, cells with no telescope
   data are not batches, and nothing merges across a gap.  The pieces between
-  gaps are *segments*.
+  gaps are *segments*.  A cell with telescope data but no probe coincidence
+  (probe outage) is a gap too: reported ``no_fit``, never merged.
 * **Independence.**  Each batch is gated and fitted on its own data
   (:func:`~monrad.pose.gate_and_fit`, gates bootstrapped from the batch,
   **no bypass**, no pose-jump gate).
@@ -200,6 +201,12 @@ class BatchResolver:
     latest completed batch until its segment's next batch resolves, because an
     under-filled last batch merges into it.  Raises :class:`_Stop` with the
     offending merged batch, after emitting the held-back batch.
+
+    A piece with no coincidences (probe silent while the telescope runs) is a
+    probe gap: it ends the segment like a telescope gap, so nothing merges
+    across it, and consecutive empty pieces are reported as one ``no_fit``
+    batch without a fit.  Otherwise an outage of two or more cells would merge
+    into an empty batch and stop the run.
     """
 
     def __init__(
@@ -212,11 +219,17 @@ class BatchResolver:
         self._seg: int | None = None
         self._held: Batch | None = None
         self._pending: Batch | None = None  # under-filled, merges forward
+        self._empty: Batch | None = None  # run of pieces with no coincidences
 
     def _flush_held(self) -> None:
         if self._held is not None:
             self._emit(self._held, STATUS_OK)
             self._held = None
+
+    def _flush_empty(self) -> None:
+        if self._empty is not None:
+            self._emit(self._empty, STATUS_NO_FIT)
+            self._empty = None
 
     def _stop(self, batch: Batch) -> None:
         self._flush_held()
@@ -226,6 +239,14 @@ class BatchResolver:
         if self._seg is not None and piece.key[0] != self._seg:
             self._end_segment()
         self._seg = piece.key[0]
+        if not piece.coincs:
+            self._close_batches()  # nothing merges across a probe gap
+            if self._empty is None:
+                self._empty = Batch([piece])
+            else:
+                self._empty.pieces.append(piece)
+            return
+        self._flush_empty()
         merged = self._pending is not None
         cand = Batch((self._pending.pieces if self._pending else []) + [piece])
         self._pending = None
@@ -239,13 +260,19 @@ class BatchResolver:
             self._pending = cand
 
     def _end_segment(self) -> None:
+        self._close_batches()
+        self._flush_empty()
+
+    def _close_batches(self) -> None:
+        """Resolve the held and pending batches as at the end of a segment."""
         if self._pending is not None:
             pending, self._pending = self._pending, None
             if self._held is not None:
                 merged = Batch(self._held.pieces + pending.pieces)
-                self._held = None
                 self._fit(merged)
                 if not merged.ok:
+                    # The held batch was fitted on its own: write it before
+                    # stopping (spec: completed batches are saved).
                     self._stop(merged)
                 self._held = merged
             else:
@@ -315,6 +342,43 @@ class TelescopeGrid:
         return out
 
 
+class PieceRouter:
+    """Route coincidences and decode reports to grid pieces, closing old ones.
+
+    The *open* piece is the latest one a coincidence went to; opening a later
+    piece pushes every earlier one to ``push``.  A time that falls in an
+    already-closed piece (a straggler a few ns behind, from cluster order vs
+    telescope time at a cell boundary) goes to the open piece rather than
+    re-creating the closed one -- for coincidences and decode reports alike,
+    so a batch's funnel tally matches its coincidences.
+    """
+
+    def __init__(self, grid: TelescopeGrid, push: Callable[[Piece], None]) -> None:
+        self.grid = grid
+        self._push = push
+        self.current: Piece | None = None
+
+    def owner(self, t_ns: int) -> Piece:
+        """The piece ``t_ns`` belongs to; never re-creates a closed piece."""
+        cur = self.current
+        if cur is not None and self.grid.key(t_ns) < cur.key:
+            return cur
+        return self.grid.piece_for(t_ns)
+
+    def add(self, co: Coincidence) -> None:
+        piece = self.owner(co.t_ns)
+        if piece is not self.current:
+            for done in self.grid.pop_before(piece.key):
+                self._push(done)
+            self.current = piece
+        piece.coincs.append(co)
+
+    def close(self) -> None:
+        for done in self.grid.pop_all():
+            self._push(done)
+        self.current = None
+
+
 # ── Per-window alignment ─────────────────────────────────────────────────────
 
 
@@ -328,12 +392,15 @@ class WindowAlignment:
 
 
 def _first_event_ns(det: DetectorFiles) -> int:
-    """UTC ns of the detector's first stage-1 event (reads the first file only)."""
-    for ev, _ref in reconstruct_stream(
-        det.gps_paths[:1], det.pos_paths[:1], det.utc0, det.f0
-    ):
+    """UTC ns of the detector's first stage-1 event.
+
+    Streams the files lazily and stops at the first event, so a leading file
+    with no usable event (empty, truncated, no PPS chain) is skipped.  Raises
+    ``RuntimeError`` (which the CLI reports cleanly) if there is none at all.
+    """
+    for ev, _ref in reconstruct_stream(det.gps_paths, det.pos_paths, det.utc0, det.f0):
         return ev.t_ns
-    raise ValueError("telescope stream is empty: no event to anchor the batch grid")
+    raise RuntimeError("telescope stream is empty: no event to anchor the batch grid")
 
 
 def fit_window_alignments(
@@ -574,10 +641,11 @@ def monitor_batches(
     )
     results: list[BatchResult] = []
     last_piece: list[Piece | None] = [None]  # owner of time-less decode reports
+    router: PieceRouter | None = None  # set once the resolver exists
 
     def on_cluster(t_ns: int | None) -> None:
-        if t_ns is not None:
-            last_piece[0] = grid.piece_for(t_ns)
+        if t_ns is not None and router is not None:
+            last_piece[0] = router.owner(t_ns)
 
     def on_decode(report: DecodeReport) -> None:
         if last_piece[0] is not None:
@@ -627,6 +695,14 @@ def monitor_batches(
             r.sig_t_y = math.sqrt(abs(cov_c[1, 1]))
             r.sig_theta = math.sqrt(abs(pose.cov[2, 2]))
             r.sig_z_p = math.sqrt(abs(pose.cov[3, 3]))
+        elif not coincs:
+            logger.warning(
+                "Batch %s – %s: no fit (no probe coincidence in %d grid cell(s) "
+                "while the telescope was recording; treated as a gap).",
+                r.utc_start.isoformat(),
+                r.utc_end.isoformat(),
+                r.n_merged,
+            )
         else:
             logger.warning(
                 "Batch %s – %s: no fit (under-filled, %d coincidence(s), no "
@@ -640,6 +716,7 @@ def monitor_batches(
             _write_batch_diagnostics(diag, batch, status, min_fit)
 
     resolver = BatchResolver(fit, emit)
+    router = PieceRouter(grid, resolver.push)
 
     stream = stream_coincidences(
         tel,
@@ -660,21 +737,9 @@ def monitor_batches(
     )
     try:
         try:
-            current: Piece | None = None
             for co in stream:
-                key = grid.key(co.t_ns)
-                if current is not None and key < current.key:
-                    # A straggler a few ns behind a piece already closed
-                    # (cluster order vs telescope time at a cell boundary):
-                    # keep it in the open piece rather than reopen the old one.
-                    current.coincs.append(co)
-                    continue
-                current = grid.piece_for(co.t_ns)
-                for done in grid.pop_before(current.key):
-                    resolver.push(done)
-                current.coincs.append(co)
-            for done in grid.pop_all():
-                resolver.push(done)
+                router.add(co)
+            router.close()
             resolver.finish()
         except _Stop as stop:
             if diag is not None:

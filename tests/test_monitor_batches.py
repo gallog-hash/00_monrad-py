@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from monrad.alignment import AlignmentCorrection
+from monrad.monitor import batches
 from monrad.monitor.batches import (
     CSV_COLUMNS,
     NS_PER_HOUR,
@@ -22,6 +23,7 @@ from monrad.monitor.batches import (
     BatchResolver,
     BatchUnderfilledError,
     Piece,
+    PieceRouter,
     TelescopeGrid,
     _Stop,
     fit_window_alignments,
@@ -112,12 +114,53 @@ def test_underfilled_last_merge_still_underfilled_stops():
         batch.ok = len(batch.pieces) == 1 and len(batch.coincs) >= 5
 
     emitted = []
-    r = BatchResolver(fit, lambda b, s: emitted.append(s))
+    r = BatchResolver(fit, lambda b, s: emitted.append(([p.key for p in b.pieces], s)))
     r.push(_piece(0, 0, 6))
     r.push(_piece(0, 1, 1))
-    with pytest.raises(_Stop):
+    with pytest.raises(_Stop) as info:
         r.finish()
-    assert emitted == []  # held batch was absorbed into the failing merge
+    # The held batch fitted on its own, so it is saved before the stop (spec:
+    # completed batches are written, including the one held for look-ahead).
+    assert emitted == [([(0, 0)], STATUS_OK)]
+    assert [p.key for p in info.value.batch.pieces] == [(0, 0), (0, 1)]
+
+
+# Probe outage: cells with telescope data but no coincidence.
+
+
+def test_empty_cells_are_a_probe_gap_reported_once_and_run_continues():
+    # Two empty cells in a row used to merge into an empty batch and stop.
+    out = _resolve([_piece(0, 0, 6), _piece(0, 1, 0), _piece(0, 2, 0), _piece(0, 3, 6)])
+    assert out == [
+        ([(0, 0)], STATUS_OK),
+        ([(0, 1), (0, 2)], STATUS_NO_FIT),
+        ([(0, 3)], STATUS_OK),
+    ]
+
+
+def test_underfilled_before_empty_cell_merges_into_previous_not_across():
+    out = _resolve([_piece(0, 0, 6), _piece(0, 1, 2), _piece(0, 2, 0), _piece(0, 3, 2)])
+    assert out == [
+        ([(0, 0), (0, 1)], STATUS_OK),
+        ([(0, 2)], STATUS_NO_FIT),
+        ([(0, 3)], STATUS_NO_FIT),  # alone after the probe gap
+    ]
+
+
+def test_empty_runs_split_at_telescope_gap_and_empty_cells_are_never_fitted():
+    fitted = []
+
+    def fit(batch):
+        fitted.append([p.key for p in batch.pieces])
+        batch.ok = len(batch.coincs) >= 5
+
+    out = []
+    r = BatchResolver(fit, lambda b, s: out.append(([p.key for p in b.pieces], s)))
+    for p in [_piece(0, 0, 0), _piece(1, 4, 0), _piece(1, 5, 0)]:
+        r.push(p)
+    r.finish()
+    assert out == [([(0, 0)], STATUS_NO_FIT), ([(1, 4), (1, 5)], STATUS_NO_FIT)]
+    assert fitted == []
 
 
 # ── TelescopeGrid: anchor and gaps ───────────────────────────────────────────
@@ -146,6 +189,60 @@ def test_grid_pieces_on_either_side_of_a_gap_are_in_different_segments():
     for t in (0, 99, 197):  # steps under 100 ns: never a gap
         g.observe(t)
     assert list(g.pieces) == [(0, 0), (0, 1)]
+
+
+# ── PieceRouter: stragglers behind a closed piece ────────────────────────────
+
+
+class _Co:
+    def __init__(self, t_ns: int) -> None:
+        self.t_ns = t_ns
+
+
+def test_straggler_goes_to_open_piece_and_never_recreates_closed_one():
+    g = TelescopeGrid(batch_ns=100)
+    for t in (0, 50, 99, 100, 150):
+        g.observe(t)
+    pushed = []
+    router = PieceRouter(g, pushed.append)
+    router.add(_Co(40))
+    router.add(_Co(120))  # opens cell 1, closes cell 0
+    assert [p.key for p in pushed] == [(0, 0)]
+
+    # A cluster (decode report) and its coincidence a few ns behind cell 1.
+    owner = router.owner(98)
+    assert owner is router.current and owner.key == (0, 1)
+    router.add(_Co(98))
+    assert (0, 0) not in g.pieces  # no phantom piece left behind
+    assert [co.t_ns for co in owner.coincs] == [120, 98]
+
+    router.close()
+    assert [p.key for p in pushed] == [(0, 0), (0, 1)]
+    assert [len(p.coincs) for p in pushed] == [1, 2]
+
+
+# ── Grid anchor: first telescope event ───────────────────────────────────────
+
+
+def _anchor_det(n_files: int) -> DetectorFiles:
+    return _det([f"20220329_0{9 + k}0000" for k in range(n_files)])
+
+
+def test_first_event_skips_leading_files_without_events(monkeypatch):
+    det = _anchor_det(3)
+
+    def fake_stream(gps, pos, utc0, f0):
+        assert list(gps) == det.gps_paths  # streams all files, not only the 1st
+        yield (type("Ev", (), {"t_ns": 1234})(), None)
+
+    monkeypatch.setattr(batches, "reconstruct_stream", fake_stream)
+    assert batches._first_event_ns(det) == 1234
+
+
+def test_first_event_on_empty_stream_is_runtime_error(monkeypatch):
+    monkeypatch.setattr(batches, "reconstruct_stream", lambda *a: iter(()))
+    with pytest.raises(RuntimeError, match="telescope stream is empty"):
+        batches._first_event_ns(_anchor_det(2))
 
 
 # ── Per-window alignment and its fallback ────────────────────────────────────

@@ -880,7 +880,7 @@ def _make_window_diagnostics_hook(
             steps=decode_steps(tally.reasons),
             title=(
                 f"Selection funnel — window {ev.utc_start:%Y-%m-%d %H:%M:%S} – "
-                f"{ev.utc_end:%H:%M:%S} UTC"
+                f"{ev.utc_end:%Y-%m-%d %H:%M:%S} UTC"
             ),
             note=_STATUS_NOTES.get(ev.status, ev.status),
         )

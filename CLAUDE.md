@@ -7,8 +7,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 # Editable install + dev tooling (run once, or after adding dependencies)
 # All dev deps (pytest, scipy, matplotlib, plotly, ruff) live in the `dev`
-# dependency-group, which uv installs by default. numpy is the only runtime
-# dependency. Use `uv sync --frozen` to match CI exactly.
+# dependency-group, which uv installs by default. numpy and scipy are the
+# runtime dependencies; matplotlib is the optional `plot` extra (figures).
+# Use `uv sync --frozen` to match CI exactly.
 uv sync
 
 # Run all tests
@@ -121,6 +122,7 @@ src/monrad/                 # each stage is a domain package; its public API is
         types.py      #   Coincidence, PoseResult, DecodeReport, GATE_ORDER
         optimize.py   #   fit_probe_pose() four-step optimizer + residual helpers
         fitter.py     #   PoseFitter streaming accumulator + _decode_cluster
+        gating.py     #   gate_and_fit(): pre-fit geometric gates + pose fit in one call
     synthetic/       # generate() — synthetic test-data generator
         generate.py
     diagnostics/     # --diagnostics figures 1-9 (funnel, decode tally, gate cuts, residuals,
@@ -128,6 +130,7 @@ src/monrad/                 # each stage is a domain package; its public API is
     monitor/         # probe-position monitoring drivers (resolution, timeseries, multiprobe)
                      #   batches.py: --batch-hours fixed-duration batches
                      #   align.py: monrad-align alignment calibration + drift monitor
+                     #   diagnostics.py: WindowDiagnostics, per-window --diagnostics figures
 ```
 
 ### The five pipeline stages
