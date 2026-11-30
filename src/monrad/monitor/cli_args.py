@@ -98,6 +98,18 @@ def add_no_plots_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-plots", action="store_true", help="Skip matplotlib output.")
 
 
+def add_diagnostics_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Write diagnostic figures (selection funnel, Mahalanobis "
+        "distances, tracks on the probe plane, chi2 vs theta, chi2 vs z_p) "
+        "for every window as PNG files under <out>/diagnostics/<UTC start>/; "
+        "dropped windows get the funnel only. Independent of --no-plots. "
+        "Requires matplotlib (pip install monrad[plot]).",
+    )
+
+
 def add_alignment_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--alignment",

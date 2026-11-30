@@ -935,7 +935,25 @@ The fitter returns a bundle, **not just four numbers**:
 - the kept (`inliers`) and Mahalanobis-cut (`outliers`) coincidences, drawn
   as a 3D track plot (`run_pipeline.py --plot` → `pose_3d.html`) with the
   LM-polish-removed outlier tracks styled distinctly from the inliers, so the
-  rejected tracks are visible alongside the ones that defined the fit.
+  rejected tracks are visible alongside the ones that defined the fit;
+- the Mahalanobis distance of every coincidence fed to the fit, computed
+  against the *first* LM solution — the values the `d > 4` cut was applied to
+  (`PoseResult.mahalanobis`) — and whether the cut was bypassed because fewer
+  than 3 would pass (`PoseResult.outlier_cut_bypassed`; an empty `outliers`
+  alone cannot tell "no rejects" from "bypassed").
+
+`--diagnostics` (`run_pipeline.py`, `monrad-monitor`) draws these as figures
+(`monrad.diagnostics`): the selection funnel, position candidates per
+telescope plane, the track χ² with its cut (fixed bins, against a χ² with
+2 degrees of freedom: one per axis for a straight line through 3 planes), the Mahalanobis distances, the
+rigidity scores (`rigidity_scores()`, the values `filter_rigidity()` cuts
+on), the tracks on the probe plane, Δx/Δy residuals before and after the
+outlier cut, χ²(θ), and a χ² profile over `z_p`. The `z_p`
+profile refits `(t_x, t_y, θ)` at each height on the final inliers with two
+weightings, drawn in separate panels since their Δχ² scales differ widely:
+the fit's own `σ² = σ_prb² + σ_tel²(z_p)` — the fit's objective, so its minimum is the fitted `z_p` by construction — and
+probe-only `σ_prb²`, which does not grow with the extrapolation distance and
+need not share that minimum.
 
 These diagnostics are what tell you whether to trust the four numbers.
 
@@ -1000,10 +1018,23 @@ src/monrad/                  # each stage is a domain package; the public API
         types.py         # Coincidence, DecodeReport, GATE_ORDER, PoseResult
         optimize.py      # fit_probe_pose() + line-fit / residual helpers
         fitter.py        # PoseFitter, _decode_cluster()
+        gating.py        # gate_and_fit(): bootstrapped pre-fit gates + fit
+    diagnostics/     # --diagnostics figures (funnel, Mahalanobis, probe
+                     # plane, χ²(θ), χ²(z_p) profile); matplotlib optional
     synthetic/       # generate() — synthetic dataset for testing
         generate.py
     monitor/         # probe-position monitoring drivers (Steps 1-3)
+        batches.py       # monrad-monitor --batch-hours: fixed-duration
+                         # batches, merge/gap rules, per-window alignment
 ```
+
+`gate_and_fit()` is the gating + fit of a *self-contained* coincidence set:
+the optional rigidity and off-probe gates bootstrap their references from the
+set itself, then `fit_probe_pose()` runs. `run_pipeline.py` uses it for the
+whole run (a gate leaving fewer than 3 survivors is bypassed); fixed-duration
+batches use it per batch with no bypass (such a batch is under-filled). The
+count-based monitor keeps its own gates anchored on the previous accepted
+window's pose.
 
 Key types:
 
@@ -1112,7 +1143,8 @@ real data on first inspection:
   individual-plane offsets, needs external survey data or a 4-plane geometry.
   The 2 cm physical thickness of each plane (two perpendicular scintillator
   layers) also introduces a z-ambiguity that is not separately modelled.
-- **Diagnostic plots.** A 3D pose plot is produced (`run_pipeline.py --plot`
+- **Diagnostic plots.** `--diagnostics` (§8.7) draws the selection funnel,
+  Mahalanobis distances, probe-plane tracks, χ²(θ) and χ²(z_p). A 3D pose plot is produced (`run_pipeline.py --plot`
   → `pose_3d.html`) showing the telescope planes, the fitted probe plane, and
   both the inlier and the LM-polish-removed (Mahalanobis-cut) outlier tracks,
   styled distinctly (§8.7).  The `monrad-resolution` study (monitoring Step 1)

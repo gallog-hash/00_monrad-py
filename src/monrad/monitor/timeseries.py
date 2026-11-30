@@ -4,21 +4,21 @@ Console script ``monrad-monitor``.  Streams an acquisition and emits one
 probe pose per batch, tracking the probe's position over time with
 per-batch uncertainty.
 
-Two batching modes, both driven by ``min_fit`` — the minimum number of
-coincidences *surviving the configured geometric gates* fed to
-:func:`~monrad.pose.fit_probe_pose`:
+Two batching modes:
 
-* **Count-based (default, ``window_s`` omitted).**  Buffer decoded
-  :class:`~monrad.pose.Coincidence` objects until at least ``min_fit`` are
-  collected, fit once, emit a :class:`WindowResult`, then reset.  The batch
-  timestamps come from the first and last coincidence in the batch.
-* **Hybrid (``window_s`` given).**  Each window grows until it spans at least
-  ``window_s`` seconds *and* holds at least ``min_fit`` coincidences, whichever
-  bound takes longer.  Batch timestamps are the first and last coincidence in
-  the window.
+* **Count-based (default).**  Buffer decoded
+  :class:`~monrad.pose.Coincidence` objects until at least ``min_fit``
+  coincidences *surviving the configured geometric gates* are collected, fit
+  once, emit a :class:`WindowResult`, then reset.  The batch timestamps come
+  from the first and last coincidence in the batch.  Described below and
+  implemented here.
+* **Fixed-duration batches (``--batch-hours``, opt-in).**  One pose per fixed
+  time batch on a grid starting at the first telescope event, each batch
+  fitted independently, under-filled batches merged into a neighbour.  See
+  :mod:`monrad.monitor.batches`.
 
-In both modes, once the raw batch reaches ``min_fit`` (and, in hybrid mode,
-spans ``window_s``), the configured pre-fit geometric gates
+In count-based mode, once the raw batch reaches ``min_fit``, the configured
+pre-fit geometric gates
 (``max_rigidity_resid_mm``, ``max_off_probe_mm``) run against it.  A gate only
 ever removes coincidences, so a raw batch sized to exactly ``min_fit`` can
 drop below the floor after gating; when that happens the batch keeps growing
@@ -50,7 +50,9 @@ import argparse
 import csv
 import logging
 import math
+import sys
 from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -64,11 +66,16 @@ from ..pose import (
     filter_off_probe,
     filter_rigidity,
     fit_probe_pose,
+    rigidity_scores,
+    split_by_score,
 )
+from ..pose import _CHI2_TRACK
+from ..pose.optimize import _MIN_COINCS
 from .cli_args import (
     MacroArgumentParser,
     add_alignment_arg,
     add_chi2_track_args,
+    add_diagnostics_arg,
     add_max_off_probe_mm_arg,
     add_max_pose_jump_deg_arg,
     add_max_pose_jump_mm_arg,
@@ -80,12 +87,25 @@ from .cli_args import (
     add_telescope_arg,
     add_tot_thresh_arg,
     add_tot_weights_arg,
-    add_window_s_arg,
     add_z_tel_arg,
     validate_chi2_track_args,
     validate_fibers_per_ribbon,
     validate_min_fit,
 )
+from ..diagnostics import (
+    Funnel,
+    FunnelStep,
+    RigidityScores,
+    decode_steps,
+    mahalanobis_step,
+    require_matplotlib,
+)
+from .batches import (
+    DEFAULT_ALIGN_INTERVAL_HOURS,
+    BatchUnderfilledError,
+    monitor_batches,
+)
+from .diagnostics import WindowDiagnostics, append_rejection, skipped_step
 from .io import (
     centre_cov_2x2,
     fit_alignment,
@@ -193,6 +213,34 @@ class WindowResult:
     alignment_label: str = ""
 
 
+@dataclass
+class WindowEvent:
+    """A window closing, reported to ``_WindowAccumulator``'s ``on_window`` hook.
+
+    Transient (passed to the hook, never stored), so it may carry the full
+    :class:`~monrad.pose.PoseResult` without breaking the scalar-only
+    :class:`WindowResult` RAM bound.
+
+    status is ``"ok"`` (committed), ``"dropped_raw_cap"``,
+    ``"dropped_pose_jump"`` or ``"dropped_trailing"`` (end of stream).
+    ``rigidity_dropped`` / ``off_probe_dropped`` are ``None`` when that gate
+    did not run on the window's final gating pass (disabled, skipped for lack
+    of a previous pose, or never reached).
+    """
+
+    status: str
+    utc_start: datetime
+    utc_end: datetime
+    n_raw: int
+    rigidity_dropped: list[Coincidence] | None = None
+    off_probe_dropped: list[Coincidence] | None = None
+    pose: PoseResult | None = None
+    # The rigidity gate's scores and z_ref on that final pass (None when the
+    # gate did not run, or fewer than 3 coincidences reached it).
+    rigidity_scores: np.ndarray | None = None
+    rigidity_z_ref: float | None = None
+
+
 def _utc(t_ns: float) -> datetime:
     return datetime.fromtimestamp(t_ns / 1e9, tz=timezone.utc)
 
@@ -228,6 +276,7 @@ class _WindowAccumulator:
         max_pose_jump_mm: float | None = None,
         max_pose_jump_deg: float | None = None,
         label: str = "",
+        on_window: Callable[[WindowEvent], None] | None = None,
     ) -> None:
         self.z_corr = z_corr
         self.alignment = alignment
@@ -253,6 +302,31 @@ class _WindowAccumulator:
         self._max_u_seen = 0.0
         self._max_v_seen = 0.0
         self._footprint_warned = False
+        # Optional diagnostics hook, called once per closed window (committed
+        # or dropped).  None (the default, and always for monrad-multiprobe)
+        # leaves the state machine exactly as before.
+        self.on_window = on_window
+        # Dropped sets of the most recent _run_gates pass (None = gate not run).
+        self._last_rigidity_dropped: list[Coincidence] | None = None
+        self._last_off_probe_dropped: list[Coincidence] | None = None
+        self._last_rigidity_scores: np.ndarray | None = None
+        self._last_rigidity_z_ref: float | None = None
+
+    def _emit(self, status, utc_start, utc_end, pose=None) -> None:
+        if self.on_window is not None:
+            self.on_window(
+                WindowEvent(
+                    status=status,
+                    utc_start=utc_start,
+                    utc_end=utc_end,
+                    n_raw=len(self.batch),
+                    rigidity_dropped=self._last_rigidity_dropped,
+                    off_probe_dropped=self._last_off_probe_dropped,
+                    pose=pose,
+                    rigidity_scores=self._last_rigidity_scores,
+                    rigidity_z_ref=self._last_rigidity_z_ref,
+                )
+            )
 
     def _run_gates(
         self, coincs: list[Coincidence], utc_start: datetime, utc_end: datetime
@@ -264,6 +338,10 @@ class _WindowAccumulator:
         repeatedly on a growing raw batch without side effects.
         """
         working = coincs
+        self._last_rigidity_dropped = None
+        self._last_off_probe_dropped = None
+        self._last_rigidity_scores = None
+        self._last_rigidity_z_ref = None
         if self.max_rigidity_resid_mm is not None:
             if self.prev_pose is not None:
                 z_ref = self.prev_pose.z_p
@@ -281,9 +359,19 @@ class _WindowAccumulator:
                     ).z_p
                     self.cold_start_n = len(coincs)
                 z_ref = self.cold_start_z_ref
-            working, dropped_rigid = filter_rigidity(
-                working, z_ref, self.max_rigidity_resid_mm
-            )
+            if len(working) >= _MIN_COINCS:
+                # filter_rigidity, with the scores kept for the diagnostics.
+                scores = rigidity_scores(working, z_ref)
+                working, dropped_rigid = split_by_score(
+                    working, scores, self.max_rigidity_resid_mm
+                )
+                self._last_rigidity_scores = scores
+                self._last_rigidity_z_ref = z_ref
+            else:
+                working, dropped_rigid = filter_rigidity(
+                    working, z_ref, self.max_rigidity_resid_mm
+                )
+            self._last_rigidity_dropped = dropped_rigid
             if dropped_rigid:
                 logger.info(
                     "%sWindow %s–%s: rigidity gate dropped %d/%d coincidence(s) "
@@ -301,6 +389,7 @@ class _WindowAccumulator:
             working, dropped_fp = filter_off_probe(
                 working, self.prev_pose, self.probe_size_mm, self.max_off_probe_mm
             )
+            self._last_off_probe_dropped = dropped_fp
             if dropped_fp:
                 logger.info(
                     "%sWindow %s–%s: footprint gate dropped %d/%d coincidence(s).",
@@ -424,6 +513,7 @@ class _WindowAccumulator:
                     RAW_CAP_MULTIPLIER,
                     self.min_fit,
                 )
+                self._emit("dropped_raw_cap", utc_start, utc_end)
                 self._reset_batch()
             # else: not enough survivors yet — keep growing the raw batch and
             # re-gate on the next coincidence.
@@ -470,6 +560,9 @@ class _WindowAccumulator:
         result = (
             self._record(pose, utc_start, utc_end, working) if continuity_ok else None
         )
+        self._emit(
+            "ok" if continuity_ok else "dropped_pose_jump", utc_start, utc_end, pose
+        )
         self._reset_batch()
         return result
 
@@ -487,6 +580,11 @@ class _WindowAccumulator:
                 len(self.batch),
                 self.min_fit,
             )
+            self._last_rigidity_dropped = None
+            self._last_off_probe_dropped = None
+            self._last_rigidity_scores = None
+            self._last_rigidity_z_ref = None
+            self._emit("dropped_trailing", utc_start, utc_end)
         if self._footprint_warned:
             max_seen = max(self._max_u_seen, self._max_v_seen)
             logger.warning(
@@ -510,7 +608,6 @@ def monitor_probe(
     tel_dir: Path,
     prb_dir: Path,
     *,
-    window_s: float | None = None,
     z_tel: np.ndarray,
     n_probe_ch: int = 30,
     out_dir: Path | None = None,
@@ -527,26 +624,20 @@ def monitor_probe(
     make_plots: bool = True,
     chi2_track: float | None = None,
     max_cluster_width: int | None = None,
+    diagnostics: bool = False,
 ) -> list[WindowResult]:
     """Stream an acquisition and fit the probe pose in successive batches.
 
-    Emits one :class:`WindowResult` per batch of at least ``min_fit``
-    gate-surviving coincidences.  Only the open batch is buffered — RAM usage
-    is bounded to roughly ``RAW_CAP_MULTIPLIER * min_fit`` coincidences.
+    Count-based mode: emits one :class:`WindowResult` per batch of at least
+    ``min_fit`` gate-surviving coincidences; the timestamps come from the first
+    and last coincidence in the batch.  Only the open batch is buffered — RAM
+    usage is bounded to roughly ``RAW_CAP_MULTIPLIER * min_fit`` coincidences.
+    (Fixed-duration batches: :func:`monrad.monitor.batches.monitor_batches`.)
 
     Parameters
     ----------
     tel_dir, prb_dir:
         Acquisition directories for the telescope and probe.
-    window_s:
-        Window duration in seconds.  When ``None`` (the default), batches are
-        count-based: the timestamps come from the first and last coincidence
-        in the batch.  When given, the mode is hybrid: each window grows
-        until it spans at least ``window_s`` seconds *and* holds at least
-        ``min_fit`` gate-surviving coincidences, whichever bound takes
-        longer.  In both modes a raw batch that hasn't yet cleared
-        ``min_fit`` survivors keeps growing past its nominal size — see
-        ``min_fit`` below.
     z_tel:
         Telescope plane z-positions (mm).
     n_probe_ch:
@@ -558,8 +649,7 @@ def monitor_probe(
     min_fit:
         Minimum coincidences *surviving the configured geometric gates*
         required to fit a window.  The raw batch is first filled to
-        ``min_fit`` (count-based mode) or to ``window_s`` and ``min_fit``
-        (hybrid mode), then gated.  A gate only ever removes coincidences, so
+        ``min_fit``, then gated.  A gate only ever removes coincidences, so
         if survivors fall short, the raw batch keeps growing — pulling in one
         more raw coincidence and re-gating — until survivors clear
         ``min_fit`` or the raw batch reaches ``RAW_CAP_MULTIPLIER * min_fit``,
@@ -645,7 +735,18 @@ def monitor_probe(
         Cap on the per-axis merged-channel width a hit's centroid may be
         built from (see :class:`~monrad.pose.PoseFitter`).  ``None`` (the
         default) disables the cap — current behaviour.
+    diagnostics:
+        Write diagnostic figures for every closed window under
+        ``<out_dir>/diagnostics/<UTC start>/`` (see
+        :mod:`monrad.monitor.diagnostics`): all of them for a committed
+        window, only those that need no pose (funnel, candidates, track χ²,
+        rigidity score) for a dropped one.  Needs ``out_dir`` and
+        matplotlib.  Fit results do not depend on it.
     """
+    if diagnostics:
+        if out_dir is None:
+            raise ValueError("diagnostics=True needs out_dir")
+        require_matplotlib()
     tel_dir = Path(tel_dir)
     prb_dir = Path(prb_dir)
     z_tel = np.asarray(z_tel, dtype=float)
@@ -675,18 +776,35 @@ def monitor_probe(
     # the first window's value is a fine seed.
     z_corr = alignment.corrected_z_tel(z_tel)
 
-    window_ns = None if window_s is None else int(window_s * 1e9)
+    diag = (
+        WindowDiagnostics(
+            Path(out_dir),
+            n_probe_ch * 10.0,
+            chi2_cut=_CHI2_TRACK if chi2_track is None else chi2_track,
+        )
+        if diagnostics and out_dir is not None
+        else None
+    )
+    on_window = None
+    if diag is not None:
+        on_window = _make_window_diagnostics_hook(
+            diag,
+            rigidity_threshold=max_rigidity_resid_mm,
+            off_probe_enabled=max_off_probe_mm is not None,
+        )
+
     acc = _WindowAccumulator(
         z_corr=z_corr,
         alignment=alignment,
         n_probe_ch=n_probe_ch,
         fibers_per_ribbon=fibers_per_ribbon,
-        window_ns=window_ns,
+        window_ns=None,  # count-based; window_ns is monrad-multiprobe's --window-s
         min_fit=min_fit,
         max_rigidity_resid_mm=max_rigidity_resid_mm,
         max_off_probe_mm=max_off_probe_mm,
         max_pose_jump_mm=max_pose_jump_mm,
         max_pose_jump_deg=max_pose_jump_deg,
+        on_window=on_window,
     )
 
     stream = stream_coincidences(
@@ -702,6 +820,7 @@ def monitor_probe(
         fibers_per_ribbon=fibers_per_ribbon,
         chi2_track=chi2_track,
         max_cluster_width=max_cluster_width,
+        on_decode=None if diag is None else diag.on_decode,
     )
     for co in stream:
         acc.push(co)
@@ -725,8 +844,90 @@ def monitor_probe(
         if make_plots and results:
             _plot_timeseries(results, out_dir / "pose_timeseries.png")
         print(f"Wrote {len(results)} window(s) to {out_dir}")
+        if diag is not None:
+            print(f"Wrote diagnostics for {diag.n_written} window(s) to {diag.root}")
 
     return results
+
+
+_STATUS_NOTES = {
+    "ok": "committed",
+    "dropped_raw_cap": "dropped: too few gate survivors at the raw cap",
+    "dropped_pose_jump": "dropped: post-fit pose-jump gate",
+    "dropped_trailing": "dropped: stream ended before min_fit",
+}
+
+
+def _make_window_diagnostics_hook(
+    diag: WindowDiagnostics,
+    *,
+    rigidity_threshold: float | None,
+    off_probe_enabled: bool,
+) -> Callable[[WindowEvent], None]:
+    """Build the ``on_window`` hook that writes a count-based window's figures.
+
+    The funnel counts each coincidence once, on the window's *final* gating
+    pass (the raw batch is re-gated as it grows; earlier passes are not
+    summed).  Unlike ``run_pipeline.py``, the gates here have no bypass: the
+    rigidity gate is anchored on the previous accepted pose (or a cold-start
+    bootstrap), and the off-probe gate is skipped until a previous pose exists.
+    """
+
+    def hook(ev: WindowEvent) -> None:
+        tally = diag.take_tally()
+        funnel = Funnel(
+            n_start=tally.n_clusters,
+            steps=decode_steps(tally.reasons),
+            title=(
+                f"Selection funnel — window {ev.utc_start:%Y-%m-%d %H:%M:%S} – "
+                f"{ev.utc_end:%H:%M:%S} UTC"
+            ),
+            note=_STATUS_NOTES.get(ev.status, ev.status),
+        )
+        if ev.status == "dropped_trailing":
+            append_rejection(funnel, "end of stream", "never reached min_fit")
+        else:
+            if rigidity_threshold is not None:
+                if ev.rigidity_dropped is None:
+                    funnel.steps.append(skipped_step("rigidity gate", "not run"))
+                else:
+                    funnel.steps.append(
+                        FunnelStep("rigidity gate", len(ev.rigidity_dropped))
+                    )
+            if off_probe_enabled:
+                if ev.off_probe_dropped is None:
+                    funnel.steps.append(
+                        skipped_step(
+                            "off-probe gate", "skipped: no previous accepted pose"
+                        )
+                    )
+                else:
+                    funnel.steps.append(
+                        FunnelStep("off-probe gate", len(ev.off_probe_dropped))
+                    )
+            if ev.status == "dropped_raw_cap":
+                append_rejection(funnel, "min_fit at raw cap", "window dropped")
+            if ev.pose is not None:
+                funnel.steps.append(mahalanobis_step(ev.pose))
+            if ev.status == "dropped_pose_jump":
+                append_rejection(funnel, "pose-jump gate", "window dropped")
+        diag.write(
+            ev.utc_start,
+            funnel,
+            ev.pose if ev.status == "ok" else None,
+            rigidity_rejects=ev.rigidity_dropped,
+            off_probe_rejects=ev.off_probe_dropped,
+            tally=tally,
+            rigidity=(
+                None
+                if ev.rigidity_scores is None or rigidity_threshold is None
+                else RigidityScores(
+                    ev.rigidity_scores, rigidity_threshold, ev.rigidity_z_ref
+                )
+            ),
+        )
+
+    return hook
 
 
 # ── CSV output ────────────────────────────────────────────────────────────────
@@ -831,10 +1032,12 @@ def _build_parser() -> argparse.ArgumentParser:
     add_min_fit_arg(
         p,
         help_suffix=(
-            "  The raw batch grows past this count (and past --window-s, if "
-            "given) whenever a gate strips it below the floor, up to "
+            "  Count-based mode: the raw batch grows past this count "
+            "whenever a gate strips it below the floor, up to "
             f"{RAW_CAP_MULTIPLIER}x --min-fit raw coincidences before the "
-            "window is dropped as contaminated."
+            "window is dropped as contaminated. --batch-hours mode: the "
+            "minimum inliers left after the fit's outlier cut for a batch "
+            "not to be under-filled."
         ),
     )
     add_min_anchor_planes_arg(p)
@@ -856,12 +1059,30 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     add_max_pose_jump_mm_arg(p)
     add_max_pose_jump_deg_arg(p)
-    add_window_s_arg(
-        p,
-        help_suffix=(
-            "  When given, each window spans at least this long AND holds at "
-            "least --min-fit coincidences (whichever is longer)."
-        ),
+    p.add_argument(
+        "--batch-hours",
+        type=float,
+        default=None,
+        metavar="H",
+        help="Fixed-duration batch mode: fit one pose per batch of H hours "
+        "(fractions allowed) on a grid starting at the first telescope event. "
+        "Each batch is gated and fitted on its own data; an under-filled batch "
+        "(fewer than --min-fit inliers after the outlier cut) merges into the "
+        "next one, or the previous one at the end of the run or before an "
+        "acquisition gap; a merged batch still under-filled stops the run "
+        "(exit status 2). Writes pose_batches.csv/.png. Incompatible with "
+        "--max-pose-jump-mm/-deg. Omit for count-based batches of --min-fit "
+        "coincidences.",
+    )
+    p.add_argument(
+        "--align-interval-hours",
+        type=float,
+        default=DEFAULT_ALIGN_INTERVAL_HOURS,
+        metavar="H",
+        help="--batch-hours mode only: fit one telescope alignment per window "
+        "of H hours starting at the acquisition start, from the window's "
+        "first files (default: %(default)g). Ignored when --alignment is "
+        "given.",
     )
     p.add_argument(
         "--n-probe-ch",
@@ -884,6 +1105,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_tot_thresh_arg(p)
     add_tot_weights_arg(p)
     add_no_plots_arg(p)
+    add_diagnostics_arg(p)
     return p
 
 
@@ -896,6 +1118,11 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.Namespace, set[
         validate_chi2_track_args(args)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.diagnostics:
+        try:
+            require_matplotlib()
+        except RuntimeError as exc:
+            parser.error(str(exc))
 
     # Which flags did the user actually type, vs leave at their default?
     # Re-parse the same argv with every default suppressed: a dest only
@@ -904,6 +1131,22 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.Namespace, set[
     for action in probe._actions:
         action.default = argparse.SUPPRESS
     explicit = set(vars(probe.parse_args(argv)).keys())
+
+    if args.batch_hours is not None:
+        if not args.batch_hours > 0:
+            parser.error(f"--batch-hours must be > 0; got {args.batch_hours}")
+        if not args.align_interval_hours > 0:
+            parser.error(
+                f"--align-interval-hours must be > 0; got {args.align_interval_hours}"
+            )
+        for flag in ("max_pose_jump_mm", "max_pose_jump_deg"):
+            if getattr(args, flag) is not None:
+                parser.error(
+                    f"--{flag.replace('_', '-')} is not available with "
+                    "--batch-hours (batches are fitted independently)"
+                )
+    elif "align_interval_hours" in explicit:
+        parser.error("--align-interval-hours needs --batch-hours")
     return args, explicit
 
 
@@ -950,7 +1193,13 @@ def main(argv: list[str] | None = None) -> None:
         args.max_pose_jump_deg,
         _tag("max_pose_jump_deg"),
     )
-    logger.info("  window_s:            %s  %s", args.window_s, _tag("window_s"))
+    logger.info("  batch_hours:         %s  %s", args.batch_hours, _tag("batch_hours"))
+    if args.batch_hours is not None:
+        logger.info(
+            "  align_interval_hours: %s  %s",
+            args.align_interval_hours,
+            _tag("align_interval_hours"),
+        )
     logger.info("  n_probe_ch:          %s  %s", args.n_probe_ch, _tag("n_probe_ch"))
     logger.info(
         "  fibers_per_ribbon:   %s  %s",
@@ -966,11 +1215,15 @@ def main(argv: list[str] | None = None) -> None:
         _tag("max_cluster_width"),
     )
     logger.info("  no_plots:            %s  %s", args.no_plots, _tag("no_plots"))
+    logger.info("  diagnostics:         %s  %s", args.diagnostics, _tag("diagnostics"))
+
+    if args.batch_hours is not None:
+        _main_batches(args)
+        return
 
     results = monitor_probe(
         args.telescope,
         args.probe,
-        window_s=args.window_s,
         z_tel=np.array(args.z_tel),
         n_probe_ch=args.n_probe_ch,
         out_dir=args.out,
@@ -987,6 +1240,7 @@ def main(argv: list[str] | None = None) -> None:
         make_plots=not args.no_plots,
         chi2_track=args.chi2_track,
         max_cluster_width=args.max_cluster_width,
+        diagnostics=args.diagnostics,
     )
     print(f"Fitted {len(results)} window(s).")
     for r in results:
@@ -997,6 +1251,59 @@ def main(argv: list[str] | None = None) -> None:
             f"  t_y={r.t_y:.1f}±{r.sigma_ty:.2f}"
             f"  z_p={r.z_p:.1f}±{r.sigma_zp:.2f} mm"
             f"  rms={r.resid_rms:.1f}"
+        )
+
+
+def _main_batches(args: argparse.Namespace) -> None:
+    """``--batch-hours`` mode.  Exits with status 2 on an under-filled stop."""
+    try:
+        results = monitor_batches(
+            args.telescope,
+            args.probe,
+            batch_hours=args.batch_hours,
+            z_tel=np.array(args.z_tel),
+            n_probe_ch=args.n_probe_ch,
+            out_dir=args.out,
+            min_fit=args.min_fit,
+            min_anchor_planes=args.min_anchor_planes,
+            max_rigidity_resid_mm=args.max_rigidity_resid_mm,
+            max_off_probe_mm=args.max_off_probe_mm,
+            tot_thresh=args.tot_thresh,
+            tot_weights=args.tot_weights,
+            fibers_per_ribbon=args.fibers_per_ribbon,
+            alignment_path=args.alignment,
+            align_interval_hours=args.align_interval_hours,
+            make_plots=not args.no_plots,
+            chi2_track=args.chi2_track,
+            max_cluster_width=args.max_cluster_width,
+            diagnostics=args.diagnostics,
+        )
+    except BatchUnderfilledError as exc:
+        _print_batches(exc.results)
+        logger.error("ERROR: %s", exc)
+        sys.exit(2)
+    except RuntimeError as exc:  # e.g. every alignment window failed
+        logger.error("ERROR: %s", exc)
+        sys.exit(1)
+    _print_batches(results)
+
+
+def _print_batches(results: list) -> None:
+    n_ok = sum(r.status == "ok" for r in results)
+    print(f"Fitted {n_ok} batch(es), {len(results) - n_ok} without a fit.")
+    for r in results:
+        span = (
+            f"  {r.utc_start:%Y-%m-%d %H:%M:%S} – {r.utc_end:%Y-%m-%d %H:%M:%S}"
+            f"  merged={r.n_merged}"
+        )
+        if r.status != "ok":
+            print(f"{span}  NO FIT  n_coinc={r.n_coinc}")
+            continue
+        print(
+            f"{span}  n_inliers={r.n_inliers}"
+            f"  t_x={r.t_x:.1f}±{r.sig_t_x:.2f}"
+            f"  t_y={r.t_y:.1f}±{r.sig_t_y:.2f}"
+            f"  z_p={r.z_p:.1f}±{r.sig_z_p:.2f} mm"
         )
 
 

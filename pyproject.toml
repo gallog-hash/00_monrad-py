@@ -9,7 +9,13 @@ description = "Muon coincidence and probe alignment pipeline"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",
+    "scipy>=1.11",
 ]
+
+[project.optional-dependencies]
+# Figures: --diagnostics (run_pipeline.py, monrad-monitor) and the monitors'
+# summary plots.  Also in the dev group, so `uv sync` installs it.
+plot = ["matplotlib>=3.7"]
 
 [project.scripts]
 monrad-decode-gps = "monrad.decoders.gps:main"

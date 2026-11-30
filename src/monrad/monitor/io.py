@@ -10,7 +10,7 @@ carrying their own copy.
 import json
 import math
 from collections import Counter, OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,7 +21,7 @@ import numpy as np
 from ..alignment import AlignmentAccumulator, AlignmentCorrection, load_alignment
 from ..coincidence import coincidence_stream
 from ..decoders.position import POS_HALF_BITS
-from ..pose import Coincidence, PoseFitter
+from ..pose import Coincidence, DecodeReport, PoseFitter
 from ..reconstruction import decode_position
 from ..synthetic.generate import STRIP_MM
 from ..timing import (
@@ -493,6 +493,9 @@ def stream_coincidences(
     fibers_per_ribbon: int = POS_HALF_BITS,
     chi2_track: float | None = None,
     max_cluster_width: int | None = None,
+    on_decode: Callable[[DecodeReport], None] | None = None,
+    on_tel_event: Callable[[int], None] | None = None,
+    on_cluster: Callable[[int | None], None] | None = None,
 ) -> Iterator[Coincidence]:
     """Yield decoded probe–telescope coincidences for one acquisition.
 
@@ -521,6 +524,20 @@ def stream_coincidences(
     alignment file's name, for provenance in the monitoring CSV output. When
     ``schedule`` is given, each cluster's label instead comes from
     ``schedule.label_at()`` and this parameter is unused.
+
+    on_decode : optional callback passed to ``PoseFitter``; called with one
+    :class:`~monrad.pose.DecodeReport` per cluster, *before* that cluster's
+    coincidence (if accepted) is yielded.
+
+    on_tel_event : optional callback called with the integer-ns time of every
+    telescope event as stage 1 produces it (the full telescope stream, not
+    only coincident events), in stream order.  ``coincidence_stream`` reads
+    one event ahead per detector, so a call may precede the yield of a
+    coincidence made from an earlier event.
+
+    on_cluster : optional callback called once per cluster, before it is
+    decoded (so before its ``on_decode`` report), with the cluster's telescope
+    event time, or ``None`` if the cluster has no single telescope entry.
     """
     fitter = PoseFitter(
         tel_z=z_tel,
@@ -535,14 +552,19 @@ def stream_coincidences(
         prb_fibers_per_ribbon=fibers_per_ribbon,
         chi2_track=chi2_track,
         max_cluster_width=max_cluster_width,
+        on_decode=on_decode,
     )
     label = alignment_label
     tel_stream = reconstruct_stream(tel.gps_paths, tel.pos_paths, tel.utc0, tel.f0)
+    if on_tel_event is not None:
+        tel_stream = _observe_times(tel_stream, on_tel_event)
     prb_stream = reconstruct_stream(prb.gps_paths, prb.pos_paths, prb.utc0, prb.f0)
     for cluster in coincidence_stream([tel_stream, prb_stream], detector_ids=[0, 1]):
-        if schedule is not None:
+        if schedule is not None or on_cluster is not None:
             t_ns = _cluster_tel_time(cluster, tel_id=0)
-            if t_ns is not None:
+            if on_cluster is not None:
+                on_cluster(t_ns)
+            if schedule is not None and t_ns is not None:
                 corr = schedule.at(t_ns)
                 if corr is not fitter.alignment:
                     fitter.update_alignment(corr)
@@ -550,3 +572,12 @@ def stream_coincidences(
         co = fitter.decode_cluster(cluster)
         if co is not None:
             yield co._replace(alignment_label=label)
+
+
+def _observe_times(
+    stream: Iterator[tuple[TimedEvent, PosRef]], cb: Callable[[int], None]
+) -> Iterator[tuple[TimedEvent, PosRef]]:
+    """Pass a stage-1 stream through unchanged, reporting each event's t_ns."""
+    for ev, ref in stream:
+        cb(ev.t_ns)
+        yield ev, ref

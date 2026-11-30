@@ -273,12 +273,21 @@ def filter_rigidity(
     :func:`fit_probe_pose`) must check the *kept* count themselves; this
     function does not preserve one.
 
-    Returns (kept, dropped).
+    Returns (kept, dropped).  The scores themselves come from
+    :func:`rigidity_scores`.
     """
-    n = len(coincs)
-    if n < _MIN_COINCS:
+    if len(coincs) < _MIN_COINCS:
         return list(coincs), []
+    return split_by_score(coincs, rigidity_scores(coincs, z_ref), max_resid_mm)
 
+
+def rigidity_scores(coincs: list[Coincidence], z_ref: float) -> np.ndarray:
+    """Per-coincidence rigidity score (mm) used by :func:`filter_rigidity`.
+
+    The median over all other coincidences j of ``|D_track(i,j) - D_probe(i,j)|``,
+    tracks extrapolated to ``z_ref``.  Needs at least 2 coincidences (the
+    gate itself needs 3; see :func:`filter_rigidity`).
+    """
     x = np.array([co.a_x + co.b_x * z_ref for co in coincs])
     y = np.array([co.a_y + co.b_y * z_ref for co in coincs])
     u = np.array([co.u for co in coincs])
@@ -288,8 +297,13 @@ def filter_rigidity(
     d_probe = np.hypot(u[:, None] - u[None, :], v[:, None] - v[None, :])
     resid = np.abs(d_track - d_probe)
     np.fill_diagonal(resid, np.nan)
-    score = np.nanmedian(resid, axis=1)
+    return np.nanmedian(resid, axis=1)
 
+
+def split_by_score(
+    coincs: list[Coincidence], score: np.ndarray, max_resid_mm: float
+) -> tuple[list[Coincidence], list[Coincidence]]:
+    """``(kept, dropped)``: kept where ``score <= max_resid_mm``."""
     mask = score <= max_resid_mm
     kept = [co for co, m in zip(coincs, mask) if m]
     dropped = [co for co, m in zip(coincs, mask) if not m]
@@ -433,7 +447,8 @@ def fit_probe_pose(
     mask = maha <= _MAHAL_CUT
     inliers = [co for co, m in zip(coincs, mask) if m]
     outliers = [co for co, m in zip(coincs, mask) if not m]
-    if len(inliers) < 3:
+    cut_bypassed = len(inliers) < 3
+    if cut_bypassed:
         inliers = list(coincs)  # fallback: keep all
         outliers = []  # cut bypassed — nothing was rejected
     n_inliers = len(inliers)
@@ -486,4 +501,6 @@ def fit_probe_pose(
         half_params=half_params,
         inliers=inliers,
         outliers=outliers,
+        mahalanobis=maha,
+        outlier_cut_bypassed=cut_bypassed,
     )

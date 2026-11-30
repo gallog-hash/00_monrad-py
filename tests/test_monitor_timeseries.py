@@ -52,7 +52,6 @@ def synth_run(tmp_path_factory):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=np.array(Z_TEL, dtype=float),
         n_probe_ch=30,
         out_dir=out,
@@ -131,7 +130,7 @@ def test_synthetic_plot_written(synth_run):
 
 @pytest.fixture(scope="module")
 def count_run(tmp_path_factory):
-    """Run monitor_probe in count-based mode (window_s omitted) on synthetic data."""
+    """Run monitor_probe in count-based mode on synthetic data."""
     src = tmp_path_factory.mktemp("ts_count")
     info = generate(
         src,
@@ -147,7 +146,6 @@ def count_run(tmp_path_factory):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=None,  # count-based mode
         z_tel=np.array(Z_TEL, dtype=float),
         n_probe_ch=30,
         out_dir=out,
@@ -202,7 +200,6 @@ def test_min_fit_controls_window_count(count_run):
             monitor_probe(
                 info["tel_dir"],
                 info["probe_dir"],
-                window_s=None,
                 z_tel=np.array(Z_TEL, dtype=float),
                 min_fit=min_fit,
                 make_plots=False,
@@ -221,7 +218,6 @@ def test_min_fit_above_total_yields_no_windows(count_run):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=None,
         z_tel=np.array(Z_TEL, dtype=float),
         min_fit=10_000_000,
         make_plots=False,
@@ -237,7 +233,6 @@ def test_trailing_batch_logs_warning(count_run, caplog):
         results = monitor_probe(
             info["tel_dir"],
             info["probe_dir"],
-            window_s=None,
             z_tel=np.array(Z_TEL, dtype=float),
             min_fit=10_000_000,
             make_plots=False,
@@ -256,7 +251,6 @@ def test_n_probe_ch_too_small_logs_warning(count_run, caplog):
         monitor_probe(
             info["tel_dir"],
             info["probe_dir"],
-            window_s=None,
             z_tel=np.array(Z_TEL, dtype=float),
             n_probe_ch=20,  # smaller than the probe's real 30-channel footprint
             min_fit=30,
@@ -276,7 +270,6 @@ def test_n_probe_ch_sufficient_logs_no_warning(count_run, caplog):
         monitor_probe(
             info["tel_dir"],
             info["probe_dir"],
-            window_s=None,
             z_tel=np.array(Z_TEL, dtype=float),
             n_probe_ch=30,  # matches the probe's real footprint
             min_fit=30,
@@ -297,7 +290,6 @@ def test_n_probe_ch_exceeding_fibers_per_ribbon_range_rejected(count_run):
         monitor_probe(
             info["tel_dir"],
             info["probe_dir"],
-            window_s=None,
             z_tel=np.array(Z_TEL, dtype=float),
             n_probe_ch=40,
             fibers_per_ribbon=3,
@@ -344,54 +336,6 @@ def test_cli_fibers_per_ribbon_out_of_range_rejected(bad_n):
         )
 
 
-# ── Hybrid mode (both --window-s and --min-fit) tests ────────────────────────
-
-
-def _run_hybrid(info, *, window_s, min_fit):
-    return monitor_probe(
-        info["tel_dir"],
-        info["probe_dir"],
-        window_s=window_s,
-        z_tel=np.array(Z_TEL, dtype=float),
-        min_fit=min_fit,
-        make_plots=False,
-    )
-
-
-def test_hybrid_window_spans_at_least_window_s(count_run):
-    """With --window-s given, every emitted window spans at least window_s."""
-    _, _, info = count_run
-    window_s = 150.0
-    results = _run_hybrid(info, window_s=window_s, min_fit=30)
-    assert len(results) >= 1
-    for i, r in enumerate(results):
-        span = (r.utc_end - r.utc_start).total_seconds()
-        assert span >= window_s - 1e-6, f"window {i}: span {span:.3f}s < {window_s}s"
-
-
-def test_hybrid_stretches_past_window_s_to_reach_min_fit(count_run):
-    """A negligible window_s lets --min-fit drive the boundaries (windows stretch).
-
-    With a 1 ms floor — far shorter than the time to gather ``min_fit`` sparse
-    coincidences — the count bound binds, so the run reduces to count-based
-    batching and every window spans far longer than window_s.
-    """
-    _, _, info = count_run
-    tiny = 1e-3
-    hybrid = _run_hybrid(info, window_s=tiny, min_fit=30)
-    count_based = _run_hybrid(info, window_s=None, min_fit=30)
-    assert len(hybrid) == len(count_based)
-    assert len(hybrid) >= 1
-    assert all((r.utc_end - r.utc_start).total_seconds() > tiny for r in hybrid)
-
-
-def test_hybrid_min_fit_above_total_yields_no_windows(count_run):
-    """A min_fit above the whole stream never closes a window, even with window_s."""
-    _, _, info = count_run
-    results = _run_hybrid(info, window_s=150.0, min_fit=10_000_000)
-    assert results == []
-
-
 # ── Residual-RMS diagnostic tests ────────────────────────────────────────────
 
 
@@ -410,7 +354,6 @@ def test_gate_csv_has_resid_rms_column(count_run, tmp_path):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=None,
         z_tel=np.array(Z_TEL, dtype=float),
         min_fit=30,
         out_dir=out,
@@ -459,12 +402,11 @@ def test_centre_cov_positive_diagonal():
 
 @pytest.fixture(scope="module")
 def real_run(tmp_path_factory):
-    """Run monitor_probe on the testlab dataset, 30-min windows (~207 inliers each)."""
+    """Run monitor_probe on the testlab dataset in count-based mode."""
     out = tmp_path_factory.mktemp("ts_real_out")
     results = monitor_probe(
         _TEL_DIR,
         _PRB_DIR,
-        window_s=1800.0,
         z_tel=np.array(_Z_TEL_REAL, dtype=float),
         n_probe_ch=30,
         out_dir=out,
@@ -561,7 +503,6 @@ def real_gated_run(tmp_path_factory):
     results = monitor_probe(
         _TEL_DIR,
         _PRB_DIR,
-        window_s=None,
         z_tel=np.array(_Z_TEL_REAL, dtype=float),
         n_probe_ch=40,
         min_fit=100,
@@ -629,7 +570,6 @@ def test_cold_start_bootstrap_fit_is_throttled(tmp_path, monkeypatch):
     monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=None,
         z_tel=np.array(Z_TEL, dtype=float),
         n_probe_ch=30,
         min_fit=min_fit,
@@ -709,7 +649,6 @@ def align_synth(tmp_path_factory):
     baseline = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z_SYNTH,
         n_probe_ch=30,
         alignment_path=single_json,
@@ -740,7 +679,6 @@ def test_alignment_directory_consumed(align_synth, tmp_path):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z_SYNTH,
         n_probe_ch=30,
         alignment_path=adir,
@@ -781,7 +719,6 @@ def test_single_file_matches_directory_of_one(align_synth, tmp_path):
     from_file = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z_SYNTH,
         n_probe_ch=30,
         alignment_path=adir / f"alignment_{label0}.json",
@@ -790,7 +727,6 @@ def test_single_file_matches_directory_of_one(align_synth, tmp_path):
     from_dir = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z_SYNTH,
         n_probe_ch=30,
         alignment_path=adir,
@@ -822,7 +758,6 @@ def test_switch_actually_fires(align_synth, tmp_path, monkeypatch):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z_SYNTH,
         n_probe_ch=30,
         alignment_path=adir,
@@ -866,7 +801,6 @@ def test_schedule_alignment_label_reflects_switch(align_synth, tmp_path):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z_SYNTH,
         n_probe_ch=30,
         alignment_path=adir,
@@ -891,7 +825,6 @@ def test_csv_has_alignment_label_column(align_synth, tmp_path):
     results = monitor_probe(
         info["tel_dir"],
         info["probe_dir"],
-        window_s=150.0,
         z_tel=_Z_SYNTH,
         n_probe_ch=30,
         alignment_path=adir,

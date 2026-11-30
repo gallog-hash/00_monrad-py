@@ -117,15 +117,23 @@ from monrad.monitor.io import (
     load_detector,
     validate_probe_footprint,
 )
+from monrad.diagnostics import (
+    DecodeTally,
+    Funnel,
+    RigidityScores,
+    decode_steps,
+    gated_fit_steps,
+    require_matplotlib,
+    write_diagnostics,
+)
 from monrad.pose import (
+    _CHI2_TRACK,
     GATE_ORDER,
     Coincidence,
     DecodeReport,
     PoseFitter,
     PoseResult,
-    filter_off_probe,
-    filter_rigidity,
-    fit_probe_pose,
+    gate_and_fit,
 )
 
 _CAND_BUCKETS = ("invalid(0)", "resolved(1)", "ambiguous(2+)")
@@ -204,6 +212,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "probe plane, and the inlier tracks to <out>/pose_3d.html "
         "(requires plotly; no-op if stage 5 is skipped).",
     )
+    p.add_argument(
+        "--diagnostics",
+        action="store_true",
+        default=False,
+        help="Save diagnostic figures for the whole run (selection funnel, "
+        "Mahalanobis distances, tracks on the probe plane, chi2 vs theta, "
+        "chi2 vs z_p) as PNG files under <out>/diagnostics/. Only the funnel "
+        "is drawn if stage 5 is skipped. Requires matplotlib "
+        "(pip install monrad[plot]).",
+    )
     add_chi2_track_args(p)
     return p
 
@@ -220,6 +238,11 @@ def _parse_args() -> tuple[argparse.Namespace, set[str]]:
         validate_chi2_track_args(args)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.diagnostics:
+        try:
+            require_matplotlib()
+        except RuntimeError as exc:
+            parser.error(str(exc))
 
     # Which flags did the user actually type, vs leave at their default?
     # Re-parse the same argv with every default suppressed: a dest only
@@ -636,9 +659,13 @@ def main() -> None:
     # (see stage5.py).  tel_q_dist[k] is the golden/cluster breakdown of
     # accepted winning triples on plane k (the winning candidate's own label).
     tel_q_dist: list[Counter] = [Counter(), Counter(), Counter()]
+    # Per-cluster χ² values and candidate counts for --diagnostics (Figs 2, 3).
+    tally = DecodeTally() if args.diagnostics else None
 
     def _on_decode(r: DecodeReport) -> None:
         gate_counts[r.reason] += 1
+        if tally is not None:
+            tally.add(r)
         if r.cand_counts is not None:
             for k in range(3):
                 cand_dist[k][_cand_bucket(r.cand_counts[k])] += 1
@@ -683,61 +710,34 @@ def main() -> None:
         if co is not None:
             coincs.append(co)
 
-    # ── Pre-fit geometric gate (stage 5) ───────────────────────────────────
-    # filter_rigidity scores each accepted coincidence by pairwise-distance
-    # consistency with the others (DESIGN.md docs/handoffs/
-    # 2026-07-07-off-probe-track-gate-strategy.md) — catches a combinatorial
-    # telescope-track pick that looked fine over the telescope's own short
-    # baseline but is geometrically wrong once extrapolated out to z_p.
-    # z_ref is bootstrapped from an unfiltered fit (there is no prior window's
-    # pose to anchor it to, unlike monrad-monitor's streaming gate).
-    n_rigidity_dropped = 0
-    rigidity_fallback = False
-    z_ref_bootstrap: float | None = None
-    if max_rigidity_resid_mm is not None and len(coincs) >= 3:
-        z_ref_bootstrap = fit_probe_pose(
-            coincs, alignment.corrected_z_tel(z_tel), alignment
-        ).z_p
-        kept, dropped = filter_rigidity(coincs, z_ref_bootstrap, max_rigidity_resid_mm)
-        if len(kept) >= 3:
-            n_rigidity_dropped = len(dropped)
-            coincs = kept
-        else:
-            # Too few survivors -- keep the unfiltered set rather than starve
-            # the fit (fit_probe_pose's own Mahalanobis cut falls back the
-            # same way when it would otherwise drop below 3 inliers).
-            rigidity_fallback = True
-    n_after_rigidity = len(coincs)
-
-    # filter_off_probe drops coincidences whose track, extrapolated to a
-    # reference pose's z_p and mapped into probe-frame coordinates, lands
-    # outside the probe's physical [0, n_probe_ch*10]^2 footprint. The
-    # reference pose is bootstrapped from a fit on the (rigidity-gated)
-    # coincidences -- there is no prior window's pose to anchor it to here,
-    # unlike monrad-monitor's streaming gate.
-    n_off_probe_dropped = 0
-    off_probe_fallback = False
-    ref_pose_bootstrap: PoseResult | None = None
-    if max_off_probe_mm is not None and len(coincs) >= 3:
-        ref_pose_bootstrap = fit_probe_pose(
-            coincs, alignment.corrected_z_tel(z_tel), alignment
-        )
-        kept, dropped = filter_off_probe(
-            coincs, ref_pose_bootstrap, probe_size_mm, max_off_probe_mm
-        )
-        if len(kept) >= 3:
-            n_off_probe_dropped = len(dropped)
-            coincs = kept
-        else:
-            # Too few survivors -- keep the (rigidity-gated) set rather than
-            # starve the fit, same fallback philosophy as the rigidity gate.
-            off_probe_fallback = True
-
-    pose = (
-        fit_probe_pose(coincs, alignment.corrected_z_tel(z_tel), alignment)
-        if len(coincs) >= PoseFitter.MIN_FIT
-        else None
+    # ── Pre-fit geometric gates + pose fit (stage 5) ───────────────────────
+    # gate_and_fit runs the optional rigidity gate (z_ref bootstrapped from an
+    # unfiltered fit), the optional off-probe footprint gate (reference pose
+    # bootstrapped from a fit on the rigidity-gated set) and the pose fit.
+    # Both gates bootstrap from the whole run -- there is no prior window's
+    # pose to anchor them to, unlike monrad-monitor's streaming gates.  A gate
+    # that would leave fewer than 3 survivors is bypassed (the unfiltered set
+    # is kept rather than starving the fit, the same way fit_probe_pose's own
+    # Mahalanobis cut falls back).
+    gated = gate_and_fit(
+        coincs,
+        alignment.corrected_z_tel(z_tel),
+        alignment,
+        probe_size_mm=probe_size_mm,
+        max_rigidity_resid_mm=max_rigidity_resid_mm,
+        max_off_probe_mm=max_off_probe_mm,
+        min_fit=PoseFitter.MIN_FIT,
+        allow_bypass=True,
     )
+    z_ref_bootstrap = gated.z_ref
+    rigidity_fallback = gated.rigidity.bypassed
+    n_rigidity_dropped = gated.rigidity.n_dropped_effective
+    n_after_rigidity = len(coincs) - n_rigidity_dropped
+    ref_pose_bootstrap = gated.ref_pose
+    off_probe_fallback = gated.off_probe.bypassed
+    n_off_probe_dropped = gated.off_probe.n_dropped_effective
+    n_kept = len(gated.kept)
+    pose = gated.pose
 
     # ── Print stage 2 ────────────────────────────────────────────────────
     mean_sz = (total_cluster_size / n_coinc) if n_coinc else 0.0
@@ -873,7 +873,7 @@ def main() -> None:
             else:
                 _emit(
                     lines,
-                    f"    dropped {n_off_probe_dropped}   survivors -> {len(coincs)}",
+                    f"    dropped {n_off_probe_dropped}   survivors -> {n_kept}",
                 )
         _emit(lines)
 
@@ -922,6 +922,30 @@ def main() -> None:
             plot_path = out_dir / "pose_3d.html"
             _plot_pose_3d(pose, alignment, z_tel, plot_path, show=True)
             _emit(lines, f"  3D plot written to {plot_path}")
+
+    # ── Optional diagnostic figures ──────────────────────────────────────
+    # Printed only, not added to summary.txt, which must not depend on the
+    # flag.
+    if args.diagnostics:
+        diag_dir = out_dir / "diagnostics"
+        funnel = Funnel(
+            n_start=n_coinc,
+            steps=decode_steps(gate_counts) + gated_fit_steps(gated),
+            title="Selection funnel — whole run",
+            note="" if pose is not None else "stage 5 skipped: too few to fit",
+        )
+        written = write_diagnostics(
+            diag_dir,
+            funnel,
+            pose,
+            probe_size_mm=probe_size_mm,
+            rigidity_rejects=gated.rigidity.effective_dropped,
+            off_probe_rejects=gated.off_probe.effective_dropped,
+            tally=tally,
+            chi2_cut=_CHI2_TRACK if chi2_track is None else chi2_track,
+            rigidity=RigidityScores.from_gated(gated),
+        )
+        print(f"  {len(written)} diagnostic figure(s) written to {diag_dir}")
 
     # ── Write summary.txt ─────────────────────────────────────────────────
     summary = out_dir / "summary.txt"
