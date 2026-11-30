@@ -49,8 +49,16 @@ later; the user considers all of them potentially useful.
 | 8 | **first** | χ² against rotation angle | How clearly θ is determined | `PoseResult.chi2_curve` |
 | 9 | **first** | χ² against height | How well the unknown `z_p` is constrained | Needs a new scan |
 | 10 | later | Pose and uncertainty against number of tracks | Convergence; informs batch duration | Needs repeated fits |
+| 11 | later | Hit-to-track distance in mm, inliers and outliers overlaid | Why the Mahalanobis cut rejects tracks that land on the probe (Fig 6): their probe hit is far from the track | `hypot` of `project_to_probe(...)` minus the measured `(u, v)`, for `PoseResult.inliers` / `.outliers` |
 
 The existing 3D plot (`run_pipeline.py --plot`) complements these.
+
+Fig 11 was added after the militello_20220329 run (`--batch-hours 6`). There,
+about 80% of the Mahalanobis outliers land inside the probe outline. In every
+batch, outliers have a median hit-to-track distance of about 100 mm, against
+about 33 mm for inliers. The two distributions overlap between about 60 and
+110 mm, because the cut normalises by each track's σ and uses the fit before
+the inlier refit. The histogram should make that overlap visible.
 
 ## Agreed approach
 
