@@ -118,13 +118,16 @@ Also update `README.md:299` and `alignment/io.py` docstrings that say
    `timeR` unchanged at 13:38:42.186063.
 2. Time base UTC (flags with bits 3-4 = 2, e.g. `0xD5`): `utcR == timeR`.
 3. Time base receiver (`0xC5`) and reserved (`0xDD`) → `ValueError`.
-4. `gps_utc_offset` boundaries: GPS instant just before / at 2017-01-01
-   00:00:18 GPS (= 2017-01-01 00:00:00 UTC) gives 17 / 18; a 2021 date
-   gives 18; 1980-01-06 gives 0.
+4. `gps_utc_offset` boundaries: 2017-01-01 00:00:16.5 GPS (= 2016-12-31
+   23:59:59.5 UTC) gives 17; 00:00:18 GPS (= 2017-01-01 00:00:00 UTC)
+   gives 18; a 2021 date gives 18; 1980-01-06 gives 0. Don't test
+   00:00:17.x GPS: that is the inserted leap second (UTC 23:59:60), which a
+   `datetime` cannot represent — document that it maps to 00:00:00.x UTC.
 5. `load_header_params` end-to-end: the existing `TestGpsLayouts` /
-   `TestUtc0SubMicrosecondEdge` expectations change by −18 s. Update
-   `_expect_utc0` to use `utcR`, and the two hard-coded datetimes in
-   `TestUtc0SubMicrosecondEdge` to `13:38:25` / `13:38:24`.
+   `TestUtc0SubMicrosecondEdge` expectations change by −18 s. Move the
+   pinned `FRAME_UTC0` / `SPLIT_FRAME_UTC0` constants back 18 s, and the
+   two hard-coded datetimes in `TestUtc0SubMicrosecondEdge` to
+   `13:38:25` / `13:38:24`.
 6. Synthetic round trip: `tests/test_stage1.py:152` unchanged (see §3).
 7. If option 4(a): `tests/test_alignment_schedule.py` — a JSON without
    `time_scale` is shifted −18 s; one with `"UTC"` is not.
