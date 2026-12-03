@@ -32,7 +32,12 @@ def _make_ubx_tm2(utc: datetime, acc_ns: int = 30) -> bytes:
     payload = struct.pack(
         "<BBHHHIIIII",
         0,  # ch = 0 (TIMEPULSE)
-        0x0F,  # flags
+        # flags: as real receivers report (time valid, GNSS time base).  The
+        # week/TOW below encode `utc` itself, not utc + 18 s, so the frame
+        # is GPS-labelled but UTC-valued; the decoder applies no leap-second
+        # correction either, so the round trip is exact.  Both sides change
+        # together in docs/handoffs/2026-12-03-leap-second-utc0-plan.md §3.
+        0xCD,
         1,  # rising-edge count
         week,
         week,
