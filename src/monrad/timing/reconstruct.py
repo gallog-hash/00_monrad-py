@@ -404,7 +404,10 @@ def load_header_params(
     # The header's TIMEPULSE is a 100 Hz calibration pulse, not a 1 Hz PPS.
     # PPS edges always fire at integer seconds.  Snap to the next whole
     # second so that utc0 correctly anchors the first PPS in the GPS stream.
-    if utc0_raw.microsecond:
+    # timeR resolves only to the microsecond, so a sub-µs towSubMsR on a
+    # whole-millisecond, whole-second TOW still means the edge is past the
+    # second: check the raw field too, or utc0 lands one second early.
+    if utc0_raw.microsecond or tm2["towSubMsR"]:
         utc0: datetime = utc0_raw.replace(microsecond=0) + timedelta(seconds=1)
     else:
         utc0 = utc0_raw

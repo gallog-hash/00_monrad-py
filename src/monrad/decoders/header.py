@@ -147,15 +147,28 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
 
     Payload:
       offset 0  U1  ch          Channel (0 = TIMEPULSE)
-      offset 1  X1  flags       Flags
+      offset 1  X1  flags       Flags (see below)
       offset 2  U2  count       Rising edge counter
       offset 4  U2  wnR         GPS week of last rising edge
       offset 6  U2  wnF         GPS week of last falling edge
       offset 8  U4  towMsR      TOW of rising edge (ms)
-      offset 12 U4  towSubMsR   Sub-ms fraction of rising edge (ps)
+      offset 12 U4  towSubMsR   Sub-ms fraction of rising edge (ns)
       offset 16 U4  towMsF      TOW of falling edge (ms)
-      offset 20 U4  towSubMsF   Sub-ms fraction of falling edge (ps)
+      offset 20 U4  towSubMsF   Sub-ms fraction of falling edge (ns)
       offset 24 U4  accEst      Accuracy estimate (ns)
+
+    Flags: bit 0 mode, bit 1 run, bit 2 newFallingEdge, bits 3-4 timeBase
+    (0 receiver, 1 GNSS, 2 UTC), bit 5 utc available, bit 6 time valid,
+    bit 7 newRisingEdge.
+
+    ``timeR``/``timeF`` are week + TOW + sub-ms (truncated to the microsecond
+    ``datetime`` resolves) on the frame's own time base.  For a GNSS time
+    base (what the BuS_Tracker receivers report) that is GPS time, *not*
+    UTC: no leap-second correction is applied here.
+
+    Raises ``ValueError`` for a truncated or corrupt frame (bad sync chars or
+    checksum), a message that is not TIM-TM2, or one the receiver flagged as
+    not carrying valid time — never decodes a timestamp it cannot trust.
     """
     if len(data) < 8:
         raise ValueError(f"Frame too short: {len(data)} bytes")
@@ -168,13 +181,28 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
     payload = data[6 : 6 + length]
     if len(payload) < 28:
         raise ValueError(f"Payload too short for TM2: {len(payload)} bytes")
+    if len(data) < 6 + length + 2:
+        raise ValueError(f"Frame truncated before checksum: {len(data)} bytes")
+    expected_ck = ubx_checksum(data[2 : 6 + length])
+    actual_ck = (data[6 + length], data[6 + length + 1])
+    if expected_ck != actual_ck:
+        raise ValueError(
+            f"Bad UBX checksum: got {actual_ck[0]:02x} {actual_ck[1]:02x}, "
+            f"expected {expected_ck[0]:02x} {expected_ck[1]:02x}"
+        )
+    if (cls, msg_id) != (0x0D, 0x03):
+        raise ValueError(f"Not a UBX-TIM-TM2 frame: class/id {cls:02x}/{msg_id:02x}")
 
     ch, flags, count, wnR, wnF, towMsR, towSubMsR, towMsF, towSubMsF, accEst = (
         struct.unpack_from("<BBHHHIIIII", payload, 0)
     )
+    if not flags & 0x40:
+        raise ValueError(f"TM2 time not valid (flags 0x{flags:02X})")
 
-    def gps_to_utc(week, tow_ms):
-        return GPS_EPOCH + timedelta(weeks=week, milliseconds=tow_ms)
+    def gps_time(week, tow_ms, sub_ms_ns):
+        return GPS_EPOCH + timedelta(
+            weeks=week, milliseconds=tow_ms, microseconds=sub_ms_ns // 1000
+        )
 
     return {
         "class": f"0x{cls:02X}",
@@ -185,11 +213,11 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
         "wnR": wnR,
         "towMsR": towMsR,
         "towSubMsR": towSubMsR,
-        "timeR": gps_to_utc(wnR, towMsR),
+        "timeR": gps_time(wnR, towMsR, towSubMsR),
         "wnF": wnF,
         "towMsF": towMsF,
         "towSubMsF": towSubMsF,
-        "timeF": gps_to_utc(wnF, towMsF),
+        "timeF": gps_time(wnF, towMsF, towSubMsF),
         "accEst": accEst,
     }
 
@@ -376,13 +404,13 @@ def print_header_info(modules: Dict[str, Dict[str, Any]]) -> None:
                         f"  ch        : {f['ch']}   flags: {f['flags']}   count: {f['count']}"
                     )
                     print(
-                        f"  rising    : week {f['wnR']}  TOW {f['towMsR']} ms  sub {f['towSubMsR']} ps"
+                        f"  rising    : week {f['wnR']}  TOW {f['towMsR']} ms  sub {f['towSubMsR']} ns"
                     )
-                    print(f"  rising UTC: {f['timeR']}")
+                    print(f"  rising time (frame time base): {f['timeR']}")
                     print(
-                        f"  falling   : week {f['wnF']}  TOW {f['towMsF']} ms  sub {f['towSubMsF']} ps"
+                        f"  falling   : week {f['wnF']}  TOW {f['towMsF']} ms  sub {f['towSubMsF']} ns"
                     )
-                    print(f"  falling UTC: {f['timeF']}")
+                    print(f"  falling time (frame time base): {f['timeF']}")
                     print(f"  accEst    : {f['accEst']} ns")
                 except ValueError as e:
                     print(f"  (decode error: {e})")
