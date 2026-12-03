@@ -210,8 +210,9 @@ class TestGpsLayouts:
     def _expect_utc0(self, frame: bytes) -> datetime:
         # load_header_params snaps the 100 Hz calibration pulse up to the next
         # whole second, where the PPS edge it anchors actually fires.
-        rising = decode_ubx_tm2(frame)["timeR"]
-        if rising.microsecond:
+        tm2 = decode_ubx_tm2(frame)
+        rising = tm2["timeR"]
+        if rising.microsecond or tm2["towSubMsR"]:
             return rising.replace(microsecond=0) + timedelta(seconds=1)
         return rising
 
@@ -407,3 +408,66 @@ class TestAssemblyIsPositionIndependent:
 
     def test_stale_fragment_before_a_complete_frame(self):
         assert assemble_gps_frame([FRAME[:9], FRAME]) == FRAME
+
+
+def _tm2_payload(
+    *, flags: int = 0xCD, tow_ms: int = 394722186, sub_ns: int = 63079
+) -> bytes:
+    """A TIM-TM2 payload with the rising and falling edge at the same instant."""
+    return struct.pack(
+        "<BBHHHIIIII", 0, flags, 3, 2447, 2447, tow_ms, sub_ns, tow_ms, sub_ns, 27
+    )
+
+
+class TestTm2Validation:
+    """decode_ubx_tm2 refuses any frame whose timestamp cannot be trusted."""
+
+    def test_real_frames_decode(self):
+        for frame in (FRAME, SPLIT_FRAME, HOSTILE_FRAME):
+            decode_ubx_tm2(frame)
+
+    def test_bad_checksum_raises(self):
+        corrupt = bytearray(FRAME)
+        corrupt[14] ^= 0x01  # one bit of towMsR
+        with pytest.raises(ValueError, match="checksum"):
+            decode_ubx_tm2(bytes(corrupt))
+
+    def test_missing_checksum_raises(self):
+        with pytest.raises(ValueError, match="truncated"):
+            decode_ubx_tm2(FRAME[:-1])
+
+    def test_wrong_message_type_raises(self):
+        body = bytes([0x01, 0x07]) + struct.pack("<H", 28) + _tm2_payload()
+        frame = b"\xb5\x62" + body + bytes(ubx_checksum(body))
+        with pytest.raises(ValueError, match="TIM-TM2"):
+            decode_ubx_tm2(frame)
+
+    def test_time_not_valid_raises(self):
+        with pytest.raises(ValueError, match="not valid"):
+            decode_ubx_tm2(_make_frame(_tm2_payload(flags=0xCD & ~0x40)))
+
+    def test_sub_ms_is_nanoseconds_and_kept_in_time(self):
+        tm2 = decode_ubx_tm2(_make_frame(_tm2_payload(sub_ns=613453)))
+        assert tm2["towSubMsR"] == 613453
+        # 394722186 ms into week 2447 is 13:38:42.186 GPS time; +613.453 µs.
+        assert tm2["timeR"] == datetime(2026, 12, 3, 13, 38, 42, 186613)
+
+
+class TestUtc0SubMicrosecondEdge:
+    """An edge < 1 µs past a whole second still anchors the *next* PPS."""
+
+    def test_sub_microsecond_past_whole_second_rounds_up(self, tmp_path):
+        # 394722000 ms is exactly 13:38:42 GPS; the edge is 500 ns later.
+        frame = _make_frame(_tm2_payload(tow_ms=394722000, sub_ns=500))
+        assert decode_ubx_tm2(frame)["timeR"].microsecond == 0
+        run = tmp_path / "20261203_143436_header000.txt"
+        _write(run, CONFIG_SECTION + _gps_section(frame))
+        utc0, _ = load_header_params(run)
+        assert utc0 == datetime(2026, 12, 3, 13, 38, 43)
+
+    def test_edge_exactly_on_whole_second_is_kept(self, tmp_path):
+        frame = _make_frame(_tm2_payload(tow_ms=394722000, sub_ns=0))
+        run = tmp_path / "20261203_143436_header000.txt"
+        _write(run, CONFIG_SECTION + _gps_section(frame))
+        utc0, _ = load_header_params(run)
+        assert utc0 == datetime(2026, 12, 3, 13, 38, 42)

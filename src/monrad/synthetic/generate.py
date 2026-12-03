@@ -32,7 +32,7 @@ def _make_ubx_tm2(utc: datetime, acc_ns: int = 30) -> bytes:
     payload = struct.pack(
         "<BBHHHIIIII",
         0,  # ch = 0 (TIMEPULSE)
-        0x0F,  # flags
+        0xCD,  # flags: as real receivers report (time valid, GNSS time base)
         1,  # rising-edge count
         week,
         week,
