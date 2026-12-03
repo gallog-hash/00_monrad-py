@@ -149,8 +149,10 @@ def _parse_window_label(label: str) -> datetime:
     """Inverse of :func:`_window_label`: a window label back to its start time.
 
     Accepts both forms :func:`_window_label` emits -- the whole-day ``YYYYMMDD``
-    and the sub-day ``YYYYMMDD_HHMMSS`` -- returning a naive UTC datetime on the
-    same clock the header ``timeR`` seeds ``utc0`` with. Mirrors
+    and the sub-day ``YYYYMMDD_HHMMSS`` -- returning a naive datetime on the
+    same clock the header ``timeR`` seeds ``utc0`` with (GPS time until the
+    leap-second correction lands; see
+    docs/handoffs/2026-12-03-leap-second-utc0-plan.md). Mirrors
     :func:`monrad.monitor.align._parse_history_label`, kept here so the schedule
     loader (and any ``.io`` caller) need not import from ``align``.
     """

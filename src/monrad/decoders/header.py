@@ -168,7 +168,9 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
 
     Raises ``ValueError`` for a truncated or corrupt frame (bad sync chars or
     checksum), a message that is not TIM-TM2, or one the receiver flagged as
-    not carrying valid time — never decodes a timestamp it cannot trust.
+    not carrying valid time.  The time base (bits 3-4) and newRisingEdge
+    (bit 7) are not checked yet; time-base handling belongs with the
+    leap-second correction (docs/handoffs/2026-12-03-leap-second-utc0-plan.md).
     """
     if len(data) < 8:
         raise ValueError(f"Frame too short: {len(data)} bytes")
@@ -178,11 +180,15 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
     cls, msg_id = data[2], data[3]
     length = struct.unpack_from("<H", data, 4)[0]
 
+    # Truncation first: a frame cut anywhere short of its checksum should say
+    # so, not be reported as a short payload its length field contradicts.
+    if len(data) < 6 + length + 2:
+        raise ValueError(
+            f"Frame truncated: {len(data)} bytes, length field needs {6 + length + 2}"
+        )
     payload = data[6 : 6 + length]
     if len(payload) < 28:
         raise ValueError(f"Payload too short for TM2: {len(payload)} bytes")
-    if len(data) < 6 + length + 2:
-        raise ValueError(f"Frame truncated before checksum: {len(data)} bytes")
     expected_ck = ubx_checksum(data[2 : 6 + length])
     actual_ck = (data[6 + length], data[6 + length + 1])
     if expected_ck != actual_ck:
