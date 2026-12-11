@@ -9,6 +9,7 @@ carrying their own copy.
 
 import json
 import math
+import warnings
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ from typing import NamedTuple
 import numpy as np
 
 from ..alignment import AlignmentAccumulator, AlignmentCorrection, load_alignment
+from ..alignment.io import TIME_SCALE
 from ..coincidence import coincidence_stream
+from ..decoders.header import gps_utc_offset
 from ..decoders.position import POS_HALF_BITS
 from ..pose import Coincidence, DecodeReport, PoseFitter
 from ..reconstruction import decode_position
@@ -150,9 +153,7 @@ def _parse_window_label(label: str) -> datetime:
 
     Accepts both forms :func:`_window_label` emits -- the whole-day ``YYYYMMDD``
     and the sub-day ``YYYYMMDD_HHMMSS`` -- returning a naive datetime on the
-    same clock the header ``timeR`` seeds ``utc0`` with (GPS time until the
-    leap-second correction lands; see
-    docs/handoffs/2026-12-03-leap-second-utc0-plan.md). Mirrors
+    same clock as ``utc0`` (UTC: the header's ``utcR``). Mirrors
     :func:`monrad.monitor.align._parse_history_label`, kept here so the schedule
     loader (and any ``.io`` caller) need not import from ``align``.
     """
@@ -274,6 +275,12 @@ def static_alignment_label(alignment_path: Path | None) -> str:
     return alignment_path.stem.removeprefix("alignment_")
 
 
+def _gps_utc_offset_ns(gps_ns: int) -> int:
+    """GPS − UTC, in integer ns, at a GPS-time instant given as Unix-epoch ns."""
+    gps_time = datetime(1970, 1, 1) + timedelta(microseconds=gps_ns // 1_000)
+    return int(gps_utc_offset(gps_time).total_seconds()) * 1_000_000_000
+
+
 def load_alignment_schedule(
     directory: Path, *, expect_z_tel: np.ndarray
 ) -> AlignmentSchedule:
@@ -285,7 +292,10 @@ def load_alignment_schedule(
     coincidence to its window by real UTC time.  Files written before that
     field existed fall back to parsing the file-name ``date`` label as UTC (the
     original behavior); note this is only exact when the DAQ names files in UTC
-    (see :func:`save_alignment`).  ``load_alignment``'s ``expect_z_tel`` check
+    (see :func:`save_alignment`).  Files that have ``utc_start_ns`` but no
+    ``time_scale`` field were written before the leap-second fix, when event
+    times were GPS time: their start is shifted back by GPS − UTC (18 s since
+    2017), with one warning per load.  ``load_alignment``'s ``expect_z_tel`` check
     runs on *every* file: a single window fit against a different plane z-order
     aborts the whole run up front (the delta_z/tilt fit is z-order-dependent and
     cannot be mixed).
@@ -294,17 +304,29 @@ def load_alignment_schedule(
     if not files:
         raise ValueError(f"{directory}: no alignment_*.json files found")
     rows: list[tuple[int, str, AlignmentCorrection]] = []
+    shifted: list[str] = []
     for f in files:
         label = f.name[len("alignment_") : -len(".json")]
         payload = json.loads(f.read_text())
         raw_start = payload.get("utc_start_ns")
-        start_ns = (
-            int(raw_start)
-            if raw_start is not None
-            else _utc_to_ns(_parse_window_label(label))  # legacy pre-utc_start_ns
-        )
+        if raw_start is None:
+            start_ns = _utc_to_ns(_parse_window_label(label))  # legacy pre-utc_start_ns
+        else:
+            start_ns = int(raw_start)
+            if payload.get("time_scale") != TIME_SCALE:
+                # Written before the leap-second fix: utc_start_ns is GPS
+                # time.  Shift it onto the UTC clock events now carry.
+                start_ns -= _gps_utc_offset_ns(start_ns)
+                shifted.append(f.name)
         corr = load_alignment(f, expect_z_tel=expect_z_tel)
         rows.append((start_ns, label, corr))
+    if shifted:
+        warnings.warn(
+            f"{directory}: {len(shifted)} alignment file(s) predate the "
+            "leap-second fix (no time_scale field); their utc_start_ns was read "
+            "as GPS time and shifted to UTC. Re-run monrad-align to refresh them.",
+            stacklevel=2,
+        )
     rows.sort(key=lambda r: r[0])
     return AlignmentSchedule(
         starts_ns=np.array([r[0] for r in rows], dtype=np.int64),

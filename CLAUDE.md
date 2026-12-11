@@ -60,7 +60,7 @@ monrad-monitor @macros/monitor.args --diagnostics --out pipeline_out/monitor
 # window, and appends to alignment_history.csv/.png (drift log). --date
 # restricts to one day (or, under a sub-day --interval-hours, one window via
 # YYYYMMDD_HHMMSS). Each JSON also records the window's true UTC coverage
-# (utc_start_ns/utc_end_ns, from a constant DAQ-filename->GPS-UTC offset, since
+# (utc_start_ns/utc_end_ns, from a constant DAQ-filename->UTC offset, since
 # the label is a file-name/DAQ-local time). Feed a JSON back to
 # monitor/multiprobe with --alignment to skip the in-run fit (saved --z-tel
 # must match the run's; enforced on load). Or feed the whole --out DIRECTORY to

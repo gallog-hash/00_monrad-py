@@ -25,6 +25,65 @@ from typing import Any, Dict, Iterable, List, Sequence
 
 GPS_EPOCH = datetime(1980, 1, 6, 0, 0, 0)
 
+# GPS − UTC in whole seconds, as ``(UTC instant it took effect, offset)``,
+# from IERS Bulletin C.  A newly announced leap second needs a new row here;
+# none is announced as of 2026-12, and the CGPM has resolved to stop
+# inserting them by 2035.
+GPS_UTC_LEAP_SECONDS: tuple[tuple[datetime, int], ...] = (
+    (datetime(1981, 7, 1), 1),
+    (datetime(1982, 7, 1), 2),
+    (datetime(1983, 7, 1), 3),
+    (datetime(1985, 7, 1), 4),
+    (datetime(1988, 1, 1), 5),
+    (datetime(1990, 1, 1), 6),
+    (datetime(1991, 1, 1), 7),
+    (datetime(1992, 7, 1), 8),
+    (datetime(1993, 7, 1), 9),
+    (datetime(1994, 7, 1), 10),
+    (datetime(1996, 1, 1), 11),
+    (datetime(1997, 7, 1), 12),
+    (datetime(1999, 1, 1), 13),
+    (datetime(2006, 1, 1), 14),
+    (datetime(2009, 1, 1), 15),
+    (datetime(2012, 7, 1), 16),
+    (datetime(2015, 7, 1), 17),
+    (datetime(2017, 1, 1), 18),
+)
+
+# TIM-TM2 flags bits 3-4.
+_TIME_BASES = {0: "receiver", 1: "GNSS", 2: "UTC", 3: "reserved"}
+
+
+def gps_utc_offset(gps_time: datetime) -> timedelta:
+    """GPS − UTC at the GPS-time instant ``gps_time`` (naive datetime).
+
+    An inserted leap second (UTC 23:59:60) cannot be a ``datetime``; a GPS
+    instant that falls inside one gets the old offset, so it maps to the
+    first second of the new UTC day.
+    """
+    offset = 0
+    for effective_utc, n in GPS_UTC_LEAP_SECONDS:
+        if gps_time - timedelta(seconds=n) < effective_utc:
+            break
+        offset = n
+    return timedelta(seconds=offset)
+
+
+def gps_to_utc(gps_time: datetime) -> datetime:
+    """Convert a GPS-time instant to UTC by removing the leap seconds."""
+    return gps_time - gps_utc_offset(gps_time)
+
+
+def utc_to_gps(utc: datetime) -> datetime:
+    """Convert a UTC instant to GPS time (inverse of :func:`gps_to_utc`)."""
+    offset = 0
+    for effective_utc, n in GPS_UTC_LEAP_SECONDS:
+        if utc < effective_utc:
+            break
+        offset = n
+    return utc + timedelta(seconds=offset)
+
+
 UBX_SYNC = b"\xb5\x62"
 
 # <stem>_header<NNN>.txt, with the index optional so synthetic "_header.txt"
@@ -162,15 +221,20 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
     bit 7 newRisingEdge.
 
     ``timeR``/``timeF`` are week + TOW + sub-ms (truncated to the microsecond
-    ``datetime`` resolves) on the frame's own time base.  For a GNSS time
-    base (what the BuS_Tracker receivers report) that is GPS time, *not*
-    UTC: no leap-second correction is applied here.
+    ``datetime`` resolves) on the frame's own time base, ``timeBase``.
+    ``utcR``/``utcF`` are the same instants in UTC:
+
+      * GNSS time base (what the BuS_Tracker receivers report): the time is
+        taken to be GPS time (the u-blox default time grid) and the leap
+        seconds from :data:`GPS_UTC_LEAP_SECONDS` are removed.  A receiver
+        configured for a GLONASS/BeiDou/Galileo grid would need a different
+        offset; none has been seen on this hardware.
+      * UTC time base: already UTC, used as is.
 
     Raises ``ValueError`` for a truncated or corrupt frame (bad sync chars or
-    checksum), a message that is not TIM-TM2, or one the receiver flagged as
-    not carrying valid time.  The time base (bits 3-4) and newRisingEdge
-    (bit 7) are not checked yet; time-base handling belongs with the
-    leap-second correction (docs/handoffs/2026-12-03-leap-second-utc0-plan.md).
+    checksum), a message that is not TIM-TM2, one the receiver flagged as
+    not carrying valid time, or one on the receiver-local or reserved time
+    base (no defined relation to UTC).  newRisingEdge (bit 7) is not checked.
     """
     if len(data) < 8:
         raise ValueError(f"Frame too short: {len(data)} bytes")
@@ -204,11 +268,22 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
     )
     if not flags & 0x40:
         raise ValueError(f"TM2 time not valid (flags 0x{flags:02X})")
+    time_base = _TIME_BASES[(flags >> 3) & 0x3]
+    if time_base not in ("GNSS", "UTC"):
+        raise ValueError(
+            f"TM2 on {time_base} time base (flags 0x{flags:02X}): no relation to UTC"
+        )
 
     def gps_time(week, tow_ms, sub_ms_ns):
         return GPS_EPOCH + timedelta(
             weeks=week, milliseconds=tow_ms, microseconds=sub_ms_ns // 1000
         )
+
+    def to_utc(t):
+        return gps_to_utc(t) if time_base == "GNSS" else t
+
+    timeR = gps_time(wnR, towMsR, towSubMsR)
+    timeF = gps_time(wnF, towMsF, towSubMsF)
 
     return {
         "class": f"0x{cls:02X}",
@@ -216,14 +291,17 @@ def decode_ubx_tm2(data: bytes) -> Dict[str, Any]:
         "ch": ch,
         "flags": f"0x{flags:02X}",
         "count": count,
+        "timeBase": time_base,
         "wnR": wnR,
         "towMsR": towMsR,
         "towSubMsR": towSubMsR,
-        "timeR": gps_time(wnR, towMsR, towSubMsR),
+        "timeR": timeR,
+        "utcR": to_utc(timeR),
         "wnF": wnF,
         "towMsF": towMsF,
         "towSubMsF": towSubMsF,
-        "timeF": gps_time(wnF, towMsF, towSubMsF),
+        "timeF": timeF,
+        "utcF": to_utc(timeF),
         "accEst": accEst,
     }
 
@@ -412,11 +490,14 @@ def print_header_info(modules: Dict[str, Dict[str, Any]]) -> None:
                     print(
                         f"  rising    : week {f['wnR']}  TOW {f['towMsR']} ms  sub {f['towSubMsR']} ns"
                     )
-                    print(f"  rising time (frame time base): {f['timeR']}")
+                    print(f"  time base : {f['timeBase']}")
+                    print(f"  rising {f['timeBase']:<5}: {f['timeR']}")
+                    print(f"  rising UTC  : {f['utcR']}")
                     print(
                         f"  falling   : week {f['wnF']}  TOW {f['towMsF']} ms  sub {f['towSubMsF']} ns"
                     )
-                    print(f"  falling time (frame time base): {f['timeF']}")
+                    print(f"  falling {f['timeBase']:<4}: {f['timeF']}")
+                    print(f"  falling UTC : {f['utcF']}")
                     print(f"  accEst    : {f['accEst']} ns")
                 except ValueError as e:
                     print(f"  (decode error: {e})")

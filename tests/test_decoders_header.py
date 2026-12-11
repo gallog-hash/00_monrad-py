@@ -8,7 +8,7 @@ layouts observed in 01_data_2026.
 
 import itertools
 import struct
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -16,12 +16,15 @@ from monrad.decoders.header import (
     assemble_gps_frame,
     decode_ubx_tm2,
     find_header_files,
+    gps_to_utc,
+    gps_utc_offset,
     parse_header,
     parse_header_group,
     parse_header_run,
     split_header_name,
     ubx_checksum,
     ubx_frame_length,
+    utc_to_gps,
 )
 from monrad.timing import load_header_params
 
@@ -37,10 +40,11 @@ SPLIT_FRAME = bytes.fromhex(
 SPLIT_AT = 9
 
 # The utc0 load_header_params must produce for each frame, pinned rather than
-# re-derived: each rising edge (07:54:18.185587 / 07:54:03.050324, frame time
-# base) snapped up to the next whole second, where the PPS it anchors fires.
-FRAME_UTC0 = datetime(2026, 9, 10, 7, 54, 19)
-SPLIT_FRAME_UTC0 = datetime(2026, 9, 10, 7, 54, 4)
+# re-derived: each rising edge (07:54:18.185587 / 07:54:03.050324 GPS time,
+# i.e. 07:54:00.185587 / 07:53:45.050324 UTC after the 18 leap seconds)
+# snapped up to the next whole second, where the PPS it anchors fires.
+FRAME_UTC0 = datetime(2026, 9, 10, 7, 54, 1)
+SPLIT_FRAME_UTC0 = datetime(2026, 9, 10, 7, 53, 46)
 
 CONFIG_SECTION = "[J11]\nsaving time (min) = 300.000000\nMAROC threshold = 320\n\n"
 
@@ -453,17 +457,72 @@ class TestUtc0SubMicrosecondEdge:
     """An edge < 1 µs past a whole second still anchors the *next* PPS."""
 
     def test_sub_microsecond_past_whole_second_rounds_up(self, tmp_path):
-        # 394722000 ms is exactly 13:38:42 GPS; the edge is 500 ns later.
+        # 394722000 ms is exactly 13:38:42 GPS (13:38:24 UTC); the edge is
+        # 500 ns later.
         frame = _make_frame(_tm2_payload(tow_ms=394722000, sub_ns=500))
-        assert decode_ubx_tm2(frame)["timeR"].microsecond == 0
+        assert decode_ubx_tm2(frame)["utcR"].microsecond == 0
         run = tmp_path / "20261203_143436_header000.txt"
         _write(run, CONFIG_SECTION + _gps_section(frame))
         utc0, _ = load_header_params(run)
-        assert utc0 == datetime(2026, 12, 3, 13, 38, 43)
+        assert utc0 == datetime(2026, 12, 3, 13, 38, 25)
 
     def test_edge_exactly_on_whole_second_is_kept(self, tmp_path):
         frame = _make_frame(_tm2_payload(tow_ms=394722000, sub_ns=0))
         run = tmp_path / "20261203_143436_header000.txt"
         _write(run, CONFIG_SECTION + _gps_section(frame))
         utc0, _ = load_header_params(run)
-        assert utc0 == datetime(2026, 12, 3, 13, 38, 42)
+        assert utc0 == datetime(2026, 12, 3, 13, 38, 24)
+
+
+class TestLeapSeconds:
+    """GPS → UTC: decode_ubx_tm2's utcR and the leap-second helpers."""
+
+    def test_real_probe16_frame_to_utc(self):
+        # darkroom_20261203/muon-probe-16: 13:38:42.186063 GPS time.
+        tm2 = decode_ubx_tm2(_make_frame(_tm2_payload()))
+        assert tm2["timeBase"] == "GNSS"
+        assert tm2["timeR"] == datetime(2026, 12, 3, 13, 38, 42, 186063)
+        assert tm2["utcR"] == datetime(2026, 12, 3, 13, 38, 24, 186063)
+        assert tm2["utcF"] == tm2["utcR"]
+
+    def test_utc_time_base_is_used_as_is(self):
+        tm2 = decode_ubx_tm2(_make_frame(_tm2_payload(flags=0xD5)))
+        assert tm2["timeBase"] == "UTC"
+        assert tm2["utcR"] == tm2["timeR"]
+
+    @pytest.mark.parametrize("flags", [0xC5, 0xDD])  # receiver, reserved
+    def test_time_base_without_utc_relation_raises(self, flags):
+        with pytest.raises(ValueError, match="time base"):
+            decode_ubx_tm2(_make_frame(_tm2_payload(flags=flags)))
+
+    @pytest.mark.parametrize(
+        ("gps", "offset_s"),
+        [
+            (datetime(1980, 1, 6), 0),
+            # 2016-12-31 23:59:59.5 UTC: before the 2017 leap second.
+            (datetime(2017, 1, 1, 0, 0, 16, 500000), 17),
+            # 2017-01-01 00:00:00 UTC: the new offset takes effect.
+            (datetime(2017, 1, 1, 0, 0, 18), 18),
+            (datetime(2021, 7, 23), 18),
+        ],
+    )
+    def test_gps_utc_offset_boundaries(self, gps, offset_s):
+        assert gps_utc_offset(gps) == timedelta(seconds=offset_s)
+
+    def test_inserted_leap_second_maps_to_new_day(self):
+        # 00:00:17.5 GPS is UTC 23:59:60.5, which datetime cannot hold.
+        assert gps_to_utc(datetime(2017, 1, 1, 0, 0, 17, 500000)) == datetime(
+            2017, 1, 1, 0, 0, 0, 500000
+        )
+
+    @pytest.mark.parametrize(
+        "utc",
+        [
+            datetime(1985, 3, 1, 12, 0, 0),
+            datetime(2016, 12, 31, 23, 59, 59),
+            datetime(2017, 1, 1, 0, 0, 0),
+            datetime(2026, 12, 3, 13, 38, 24, 186063),
+        ],
+    )
+    def test_utc_gps_round_trip(self, utc):
+        assert gps_to_utc(utc_to_gps(utc)) == utc

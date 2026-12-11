@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..decoders.header import utc_to_gps
+
 GPS_EPOCH = datetime(1980, 1, 6)
 F0 = 100_000_000  # Hz — nominal 100 MHz clock
 STRIP_MM = 10.0  # strip pitch (mm)
@@ -25,19 +27,19 @@ Z_TEL = np.array([0.0, 400.0, 800.0])
 
 
 def _make_ubx_tm2(utc: datetime, acc_ns: int = 30) -> bytes:
-    """Return a 36-byte UBX-TIM-TM2 frame for the given UTC time."""
-    delta = utc - GPS_EPOCH
+    """Return a 36-byte UBX-TIM-TM2 frame for the given UTC time.
+
+    The frame is on the GNSS time base like the real receivers', so the UTC
+    instant is converted to GPS time (leap seconds added) before encoding;
+    the decoder removes them again, so ``utc0`` round-trips exactly.
+    """
+    delta = utc_to_gps(utc) - GPS_EPOCH
     total_ms = int(delta.total_seconds() * 1000)
     week, tow_ms = divmod(total_ms, 7 * 24 * 3600 * 1000)
     payload = struct.pack(
         "<BBHHHIIIII",
         0,  # ch = 0 (TIMEPULSE)
-        # flags: as real receivers report (time valid, GNSS time base).  The
-        # week/TOW below encode `utc` itself, not utc + 18 s, so the frame
-        # is GPS-labelled but UTC-valued; the decoder applies no leap-second
-        # correction either, so the round trip is exact.  Both sides change
-        # together in docs/handoffs/2026-12-03-leap-second-utc0-plan.md §3.
-        0xCD,
+        0xCD,  # flags: as real receivers report (time valid, GNSS time base)
         1,  # rising-edge count
         week,
         week,

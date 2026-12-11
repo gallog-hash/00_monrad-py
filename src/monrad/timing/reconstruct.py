@@ -362,7 +362,8 @@ def load_header_params(
     """
     Extract (utc0, f0) from a *_header.txt file.
 
-    utc0 is the UTC time of the TIMEPULSE rising edge, which the
+    utc0 is the UTC time (leap seconds removed from the receiver's GPS
+    time) of the whole second after the TIMEPULSE rising edge, which the
     pipeline treats as the time of the first PPS record.
 
     f0 is the nominal clock frequency in Hz.  Falls back to
@@ -400,11 +401,15 @@ def load_header_params(
             f"No GPS_String found in {header_files[0].parent} ({inspected})"
         )
     tm2 = decode_ubx_tm2(gps_bytes)
-    utc0_raw: datetime = tm2["timeR"]
+    # utcR, not timeR: the receivers report GPS time, 18 s (since 2017)
+    # ahead of UTC; utcR has the leap seconds removed.
+    utc0_raw: datetime = tm2["utcR"]
     # The header's TIMEPULSE is a 100 Hz calibration pulse, not a 1 Hz PPS.
     # PPS edges always fire at integer seconds.  Snap to the next whole
     # second so that utc0 correctly anchors the first PPS in the GPS stream.
-    # timeR resolves only to the microsecond, so a sub-µs towSubMsR on a
+    # The leap-second offset is whole seconds, so snapping after the UTC
+    # conversion gives the same result as snapping before it.
+    # utcR resolves only to the microsecond, so a sub-µs towSubMsR on a
     # whole-millisecond, whole-second TOW still means the edge is past the
     # second: check the raw field too, or utc0 lands one second early.
     if utc0_raw.microsecond or tm2["towSubMsR"]:
