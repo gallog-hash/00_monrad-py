@@ -1,6 +1,11 @@
 # Plan: make `utc0` real UTC (GPS→UTC leap-second correction)
 
-Status: PLAN, not started. Execute in a fresh session.
+Status: DONE on branch `fix/leap-second-utc0` (2026-12-03), with option
+4(a) (`time_scale` field). Real-data check: 25 header runs across `data/`,
+01_data_2026, testMili, Militello and darkroom all move `utc0` by exactly
+−18 s; none is rejected. Stage 1 is linear in `utc0`, so every `t_ns` moves
+by the same 18 s and pose fits are unchanged; the per-run monitor
+before/after comparison below was not run.
 Base: branch off `fix/header-tm2-validation` (commit `1698118`), or off `main`
 once that branch is merged — this plan assumes its changes (TM2 validation,
 sub-ms in `timeR`, `gps_time` rename, ns labels) are present.

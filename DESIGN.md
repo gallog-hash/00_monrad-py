@@ -271,7 +271,10 @@ for each probe.
 ### 4.1 Anchoring with PPS
 
 The header gives one absolute UTC anchor `UTC₀` (decoded from the UBX-TIM-TM2
-GPS string). The nominal counter frequency `f₀` is **not** carried in the
+GPS string). The receivers report the edge on the GNSS time base, i.e. GPS
+time, so `decode_ubx_tm2` removes the GPS − UTC leap seconds (18 s since
+2017) to give `utcR`, which `load_header_params` snaps up to the next whole
+second. The nominal counter frequency `f₀` is **not** carried in the
 header; `load_header_params` uses the fixed `F0_DEFAULT = 100 MHz` (see §10,
 "Clock frequency source"). PPS records inside `*_GPS.bin` then provide a
 stream of further anchors at 1 Hz, latching the counter value `C_k` at each

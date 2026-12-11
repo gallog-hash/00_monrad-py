@@ -70,7 +70,8 @@ modules = parse_header_run("20260910_094906_header000.txt")
 gps_bytes = next(v for k, v in modules["GPS"].items()
                  if k.startswith("GPS_String"))
 gps_frame = decode_ubx_tm2(gps_bytes)
-print(gps_frame["timeR"])   # TIMEPULSE rising edge, GPS time (no leap seconds)
+print(gps_frame["timeR"])   # TIMEPULSE rising edge, receiver time base (GPS)
+print(gps_frame["utcR"])    # the same edge in UTC (leap seconds removed)
 print(gps_frame["accEst"])  # timing accuracy estimate in ns
 ```
 
@@ -296,8 +297,12 @@ label (and its `alignment_<label>.json` file) carries the full
 the plain `YYYYMMDD` label. The label is a **file-name** time (the DAQ's clock,
 often local); each JSON also records the window's true **UTC** coverage
 (`utc_start`/`utc_end`, plus exact `utc_start_ns`/`utc_end_ns`) derived from
-the acquisition's GPS-UTC, so a consumer can key on real UTC rather than the
-possibly-offset label — this is what time-varying monitoring below uses.
+the acquisition's GPS timestamp with leap seconds removed, so a consumer can
+key on real UTC rather than the possibly-offset label — this is what
+time-varying monitoring below uses. Such JSONs carry `"time_scale": "UTC"`;
+ones written before the leap-second fix lack it, their `utc_*` fields are GPS
+time (18 s ahead), and `--alignment DIR` shifts them back with a warning.
+Re-run `monrad-align` to refresh them.
 
 The fit doubles as a **hardware monitor**: `fit_telescope_alignment` flags
 `needs_correction` when any plane's offset / rotation / z-offset / tilt exceeds

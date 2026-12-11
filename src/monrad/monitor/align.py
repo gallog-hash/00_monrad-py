@@ -253,11 +253,11 @@ def _plot_history(rows: list[dict[str, str]], path: Path) -> None:
 
 
 def _daq_utc_offset(det: DetectorFiles) -> timedelta:
-    """The constant DAQ-file-name-clock minus GPS-UTC offset for an acquisition.
+    """The constant DAQ-file-name-clock minus UTC offset for an acquisition.
 
     Window labels (and file names) are in whatever clock the DAQ names files
-    with -- often local time -- while events are stamped in GPS-UTC
-    (``TimedEvent.t_ns``).  Measured once from the earliest file:
+    with -- often local time -- while events are stamped in UTC (from the GPS
+    receiver, leap seconds removed; ``TimedEvent.t_ns``).  Measured once from the earliest file:
     ``file-name time - utc0`` (both for the acquisition start), it maps any
     file-name/window-label time to the UTC of the event a file so named would
     carry.  A window's own files cannot give this per-window (they are

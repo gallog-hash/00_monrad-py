@@ -165,6 +165,38 @@ def test_load_schedule_keys_on_utc_start_ns(tmp_path: Path):
     # ...whereas label-as-UTC keying would have kept the first (10:30 < 12:00).
 
 
+def test_save_alignment_marks_utc_time_scale(tmp_path: Path):
+    import json
+
+    start = _utc_to_ns(datetime(2023, 4, 18, 6, 0, 0))
+    _write_window(tmp_path, "20230418_060000", 1.0, utc_start_ns=start)
+    payload = json.loads((tmp_path / "alignment_20230418_060000.json").read_text())
+    assert payload["time_scale"] == "UTC"
+
+
+def test_load_schedule_shifts_pre_leap_second_fix_files(tmp_path: Path):
+    """A file with utc_start_ns but no time_scale was written when event times
+    were GPS time: its start moves back 18 s, with a warning; a marked file
+    is taken as is."""
+    import json
+
+    gps_start = _utc_to_ns(datetime(2023, 4, 18, 6, 0, 18))
+    _write_window(tmp_path, "20230418_060000", 1.0, utc_start_ns=gps_start)
+    old = tmp_path / "alignment_20230418_060000.json"
+    payload = json.loads(old.read_text())
+    del payload["time_scale"]
+    old.write_text(json.dumps(payload))
+    new_start = _utc_to_ns(datetime(2023, 4, 18, 12, 0, 0))
+    _write_window(tmp_path, "20230418_120000", 2.0, utc_start_ns=new_start)
+
+    with pytest.warns(UserWarning, match="leap-second"):
+        sch = load_alignment_schedule(tmp_path, expect_z_tel=_Z)
+    assert list(sch.starts_ns) == [
+        _utc_to_ns(datetime(2023, 4, 18, 6, 0, 0)),
+        new_start,
+    ]
+
+
 def test_load_schedule_legacy_fallback_to_label(tmp_path: Path):
     """A file with no utc_start_ns (pre-fix) falls back to label-as-UTC."""
     _write_window(tmp_path, "20230418_060000", 1.0)  # no utc_start_ns
