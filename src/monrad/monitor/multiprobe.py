@@ -62,6 +62,7 @@ from .cli_args import (
     validate_min_fit,
 )
 from .io import (
+    DEFAULT_N_PROBE_CH,
     _cluster_tel_time,
     build_cluster_stream,
     fit_alignment,
@@ -142,7 +143,8 @@ def monitor_probes(
     n_probe_ch:
         Probe channel count(s).  Either one value (broadcast to every
         probe) or one value per ``prb_dirs`` entry, in the same order.
-        ``None`` defaults to ``[30]`` (broadcast).
+        ``None`` defaults to ``[DEFAULT_N_PROBE_CH]`` = ``[40]``
+        (broadcast).
     fibers_per_ribbon:
         Probe fiber×ribbon combine factor(s) (DESIGN.md §2.4).  Same
         broadcast-or-one-per-probe contract as ``n_probe_ch``.  ``None``
@@ -166,7 +168,9 @@ def monitor_probes(
         raise ValueError("monitor_probes requires at least one probe directory")
     z_tel = np.asarray(z_tel, dtype=float)
 
-    n_probe_ch = _broadcast_per_probe("n_probe_ch", n_probe_ch, 30, len(prb_dirs))
+    n_probe_ch = _broadcast_per_probe(
+        "n_probe_ch", n_probe_ch, DEFAULT_N_PROBE_CH, len(prb_dirs)
+    )
     fibers_per_ribbon = _broadcast_per_probe(
         "fibers_per_ribbon", fibers_per_ribbon, 10, len(prb_dirs)
     )
@@ -329,12 +333,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--n-probe-ch",
         nargs="+",
         type=int,
-        default=[30],
+        default=[DEFAULT_N_PROBE_CH],
         metavar="N",
         help="Probe channel count(s), for the off-probe footprint gate and "
         "centre-covariance propagation.  Pass one value to apply it to every "
         "probe, or one value per --probe (same order).  Probes commonly differ "
-        "in channel count in a multi-probe setup (default: 30, all probes).",
+        "in channel count in a multi-probe setup (default: 40, i.e. 400 mm, "
+        "all probes).",
     )
     p.add_argument(
         "--fibers-per-ribbon",
@@ -381,7 +386,9 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.Namespace, set[
     n_probes = len(args.probe)
     try:
         validate_min_fit(args.min_fit)
-        _broadcast_per_probe("--n-probe-ch", args.n_probe_ch, 30, n_probes)
+        _broadcast_per_probe(
+            "--n-probe-ch", args.n_probe_ch, DEFAULT_N_PROBE_CH, n_probes
+        )
         _broadcast_per_probe(
             "--fibers-per-ribbon", args.fibers_per_ribbon, 10, n_probes
         )

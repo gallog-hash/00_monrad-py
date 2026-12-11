@@ -40,6 +40,11 @@ from ..timing import (
 # the whole point of issue #18; a second hardcoded "3" would just reopen it.
 DAILY_ALIGNMENT_N_FILES = 3
 
+# Default probe channel count per axis (probe side = n_probe_ch * 10 mm, so
+# 400 mm).  The real channel count is not known a priori -- override it per
+# probe with --n-probe-ch.  One shared value so every driver agrees.
+DEFAULT_N_PROBE_CH = 40
+
 
 class DetectorFiles(NamedTuple):
     """One detector's decoded header + matched ``*_GPS.bin`` / ``*.bin`` pairs."""

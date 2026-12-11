@@ -16,7 +16,7 @@ GPS_EPOCH = datetime(1980, 1, 6)
 F0 = 100_000_000  # Hz — nominal 100 MHz clock
 STRIP_MM = 10.0  # strip pitch (mm)
 N_TEL = 99  # telescope channels per axis
-N_PROBE_DEFAULT = 30  # probe channels per axis
+N_PROBE_DEFAULT = 40  # probe channels per axis (400 mm, the main real test probe)
 # Telescope plane z-coordinates (mm); lever arm = 800 mm
 Z_TEL = np.array([0.0, 400.0, 800.0])
 

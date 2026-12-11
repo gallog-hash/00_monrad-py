@@ -34,8 +34,11 @@ read out as a single channel. The telescope planes have **99 channels per
 axis** spanning a nominal 100 cm × 100 cm active area (the slight excess
 reflects the optical coatings on the bars, which extend their effective width
 beyond 1 cm). The probes use the same plastic scintillator bars as the telescope. 
-They typically use 30 × 30 or 40 × 40 bars, providing a nominal active area of 
-30 cm² or 40 cm², respectively. 
+They typically use 30 × 30 or 40 × 40 bars, providing a nominal active area of
+30 × 30 cm² or 40 × 40 cm², respectively. The 40 × 40 cm² probe is the main
+real hardware test device, so 40 channels per axis is the default everywhere
+(`--n-probe-ch`, `DEFAULT_N_PROBE_CH` in `monitor/io.py`; `N_PROBE_DEFAULT` in
+`synthetic/generate.py`) — a default, not a fact about a given acquisition.
 
 Channel 0 is at one physical edge of the active area. The three telescope
 planes are mounted with channel 0 aligned across planes — that is, the
@@ -1124,7 +1127,8 @@ real data on first inspection:
 - **Clock frequency source.** Real headers do not carry an `f₀` field;
   `load_header_params` always uses `F0_DEFAULT = 100_000_000 Hz`.  Confirm
   this is correct for all detector models before any multi-detector run.
-- **Probe active area inference.** Probe size cannot be assumed to be 30×30 cm².
+- **Probe active area inference.** Probe size cannot be assumed: the 40×40 cm²
+  default (`--n-probe-ch 40`) is a convention, and 30×30 cm² probes also exist.
   The physical active area should be inferred per-acquisition from the
   most-significant ribbon channel that ever fires.  Dark-current hits can
   illuminate ribbon channels beyond the geometrically active region; a
@@ -1292,8 +1296,8 @@ test guards the pipeline as a regression suite.
    For each track, compute the three telescope plane intersections (with
    the misalignments applied), and where it also crosses the probe at
    `z_p`, the probe-frame `(u, v)`. Quantise each coordinate to the strip
-   grid (1 cm pitch, 99 channels for the telescope, plausible count for the
-   probe). Encode each as a `*_GPS.bin` event record (with synthetic PPS
+   grid (1 cm pitch, 99 channels for the telescope, 40 by default for the
+   probe — `N_PROBE_DEFAULT`). Encode each as a `*_GPS.bin` event record (with synthetic PPS
    records at 1 Hz) and a `*.bin` 16-row block (golden hits — single fiber
    bit + single ribbon bit).
 2. **Run the pipeline end-to-end.** Stage 1 → Stage 2 → Stage 3 → Stage 4

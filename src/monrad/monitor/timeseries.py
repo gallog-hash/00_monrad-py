@@ -107,6 +107,7 @@ from .batches import (
 )
 from .diagnostics import WindowDiagnostics, append_rejection, skipped_step
 from .io import (
+    DEFAULT_N_PROBE_CH,
     centre_cov_2x2,
     fit_alignment,
     load_alignment_schedule,
@@ -609,7 +610,7 @@ def monitor_probe(
     prb_dir: Path,
     *,
     z_tel: np.ndarray,
-    n_probe_ch: int = 30,
+    n_probe_ch: int = DEFAULT_N_PROBE_CH,
     out_dir: Path | None = None,
     min_fit: int = MIN_FIT,
     min_anchor_planes: int = 1,
@@ -1087,9 +1088,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--n-probe-ch",
         type=int,
-        default=30,
+        default=DEFAULT_N_PROBE_CH,
         metavar="N",
-        help="Probe channel count for centre-covariance propagation (default: 30).",
+        help="Probe channel count for centre-covariance propagation "
+        "(default: %(default)s, i.e. a 400 mm probe).",
     )
     p.add_argument(
         "--fibers-per-ribbon",
