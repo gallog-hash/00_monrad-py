@@ -71,6 +71,7 @@ from ..timing import reconstruct_stream
 from .diagnostics import WindowDiagnostics
 from .io import (
     DAILY_ALIGNMENT_N_FILES,
+    DEFAULT_N_PROBE_CH,
     AlignmentSchedule,
     DetectorFiles,
     _parse_file_ts,
@@ -553,7 +554,7 @@ def monitor_batches(
     *,
     batch_hours: float,
     z_tel: np.ndarray,
-    n_probe_ch: int = 30,
+    n_probe_ch: int = DEFAULT_N_PROBE_CH,
     out_dir: Path | None = None,
     min_fit: int = PoseFitter.MIN_FIT,
     min_anchor_planes: int = 1,

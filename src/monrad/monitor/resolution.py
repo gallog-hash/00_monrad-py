@@ -60,7 +60,7 @@ from ..alignment import AlignmentCorrection
 from ..decoders.position import POS_HALF_BITS
 from ..pose import Coincidence, PoseResult, _MIN_COINCS, fit_probe_pose
 from ..synthetic import generate
-from ..synthetic.generate import N_TEL, STRIP_MM, Z_TEL
+from ..synthetic.generate import N_PROBE_DEFAULT, N_TEL, STRIP_MM, Z_TEL
 from .io import centre_jacobian, load_detector, stream_coincidences
 
 # Telescope angular resolution used in the DESIGN §8.6 σ_eff overlay:
@@ -997,7 +997,7 @@ def run_resolution_study(
     phi_grid: list[float] | None = None,
     targets: tuple[float, ...] = DEFAULT_TARGETS,
     theta: float = 0.29671,
-    n_probe_ch: int = 30,
+    n_probe_ch: int = N_PROBE_DEFAULT,
     tot_thresh: int = 1,
     tot_weights: bool = False,
     fibers_per_ribbon: int = POS_HALF_BITS,

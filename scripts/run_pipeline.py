@@ -112,6 +112,7 @@ from monrad.monitor.cli_args import (
     validate_fibers_per_ribbon,
 )
 from monrad.monitor.io import (
+    DEFAULT_N_PROBE_CH,
     DetectorFiles,
     fit_alignment,
     load_detector,
@@ -187,11 +188,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--n-probe-ch",
         type=int,
-        default=30,
+        default=DEFAULT_N_PROBE_CH,
         metavar="N",
         help="Probe channel count, i.e. probe side length in units of 10mm "
-        "(default: 30 = 300mm; CLAUDE.md's nominal size, often wrong for real "
-        "probes -- derive it from the data, e.g. the max decoded golden-hit "
+        "(default: %(default)s = 400mm; a nominal size, not the hardware -- "
+        "derive it from the data, e.g. the max decoded golden-hit "
         "coordinate). Only used by --max-off-probe-mm's footprint check.",
     )
     add_max_off_probe_mm_arg(

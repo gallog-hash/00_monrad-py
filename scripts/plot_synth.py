@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from monrad.synthetic import (  # noqa: E402
     generate,
     STRIP_MM,
+    N_PROBE_DEFAULT,
     N_TEL,
 )
 
@@ -28,7 +29,7 @@ T_X = 50.0
 T_Y = -30.0
 THETA = math.radians(17.0)
 Z_P = 300.0
-N_PRB = 30
+N_PRB = N_PROBE_DEFAULT
 
 result = generate(
     out_dir=ROOT / "tests" / "data" / "synth",
