@@ -22,6 +22,9 @@ from .accumulator import AlignmentCorrection, PlaneCorrection
 
 SCHEMA = "monrad-alignment/1"
 
+# Value of the ``time_scale`` field: the ``utc_*`` fields are true UTC.
+TIME_SCALE = "UTC"
+
 # The six PlaneCorrection fields, in NamedTuple order — the single source of
 # truth for how a plane is written to / read from JSON.
 _PLANE_FIELDS = PlaneCorrection._fields
@@ -81,6 +84,11 @@ def save_alignment(
             {f: float(getattr(p, f)) for f in _PLANE_FIELDS} for p in correction.planes
         ],
     }
+    if utc_start_ns is not None or utc_end_ns is not None:
+        # Marks the utc_* fields as true UTC.  Files written before the
+        # leap-second fix lack it: their utc_* fields are GPS time, 18 s
+        # ahead (see monrad.monitor.io.load_alignment_schedule).
+        payload["time_scale"] = TIME_SCALE
     if utc_start_ns is not None:
         payload["utc_start_ns"] = int(utc_start_ns)
         payload["utc_start"] = _ns_to_iso(utc_start_ns)

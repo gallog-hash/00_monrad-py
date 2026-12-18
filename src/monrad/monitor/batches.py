@@ -418,7 +418,7 @@ def fit_window_alignments(
     """Fit one alignment per ``interval_hours`` window from its first files.
 
     Windows are anchored at the acquisition start: the first file's name time
-    for assigning files, the first telescope event ``t0_ns`` (GPS-UTC) for the
+    for assigning files, the first telescope event ``t0_ns`` (UTC) for the
     window start times.  File names are DAQ-clock (often local) but only their
     offsets from the first file are used, so the DAQ-to-UTC offset cancels.
 
