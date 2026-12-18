@@ -8,7 +8,7 @@ layouts observed in 01_data_2026.
 
 import itertools
 import struct
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pytest
 
@@ -35,6 +35,12 @@ SPLIT_FRAME = bytes.fromhex(
     "b5620d031c0000cd0a0083098309aa714b1618f30400aa714b1621ee04001a0000004feb"
 )
 SPLIT_AT = 9
+
+# The utc0 load_header_params must produce for each frame, pinned rather than
+# re-derived: each rising edge (07:54:18.185587 / 07:54:03.050324, frame time
+# base) snapped up to the next whole second, where the PPS it anchors fires.
+FRAME_UTC0 = datetime(2026, 9, 10, 7, 54, 19)
+SPLIT_FRAME_UTC0 = datetime(2026, 9, 10, 7, 54, 4)
 
 CONFIG_SECTION = "[J11]\nsaving time (min) = 300.000000\nMAROC threshold = 320\n\n"
 
@@ -207,14 +213,6 @@ class TestFindHeaderFiles:
 class TestGpsLayouts:
     """The three real-world layouts, end to end through load_header_params."""
 
-    def _expect_utc0(self, frame: bytes) -> datetime:
-        # load_header_params snaps the 100 Hz calibration pulse up to the next
-        # whole second, where the PPS edge it anchors actually fires.
-        rising = decode_ubx_tm2(frame)["timeR"]
-        if rising.microsecond:
-            return rising.replace(microsecond=0) + timedelta(seconds=1)
-        return rising
-
     def test_whole_frame_in_header000(self, tmp_path):
         run = tmp_path / "20260910_094844_header000.txt"
         _write(run, CONFIG_SECTION + _gps_section(FRAME))
@@ -222,7 +220,7 @@ class TestGpsLayouts:
         mods = parse_header_run(run)
         assert mods["GPS"]["GPS_String_00"] == FRAME
         utc0, _ = load_header_params(run)
-        assert utc0 == self._expect_utc0(FRAME)
+        assert utc0 == FRAME_UTC0
 
     def test_frame_split_across_two_files_of_the_same_run(self, tmp_path):
         head = tmp_path / "20260910_094906_header000.txt"
@@ -249,7 +247,7 @@ class TestGpsLayouts:
         # Config from header000 survives the merge.
         assert mods["J11"]["MAROC threshold"] == 320
         utc0, _ = load_header_params(head)
-        assert utc0 == self._expect_utc0(SPLIT_FRAME)
+        assert utc0 == SPLIT_FRAME_UTC0
 
     def test_frame_only_in_a_higher_numbered_sibling(self, tmp_path):
         head = tmp_path / "20260910_094959_header000.txt"
@@ -264,7 +262,7 @@ class TestGpsLayouts:
         # Pointing at either file resolves the same run.
         for path in (head, gps):
             utc0, _ = load_header_params(path)
-            assert utc0 == self._expect_utc0(FRAME)
+            assert utc0 == FRAME_UTC0
 
     def test_run_without_any_gps_raises_naming_every_file_inspected(self, tmp_path):
         head = tmp_path / "20260909_120348_header000.txt"
@@ -382,8 +380,7 @@ class TestArbitraryBreakpoints:
     def test_three_way_split_end_to_end_through_load_header_params(self, tmp_path):
         head = _write_run(tmp_path, _slice_at(SPLIT_FRAME, (9, 20)))
         utc0, _ = load_header_params(head)
-        rising = decode_ubx_tm2(SPLIT_FRAME)["timeR"]
-        assert utc0 == rising.replace(microsecond=0) + timedelta(seconds=1)
+        assert utc0 == SPLIT_FRAME_UTC0
 
     def test_empty_chunk_between_two_halves(self, tmp_path):
         # A file whose [GPS] section is present but empty must not break the run.
@@ -407,3 +404,66 @@ class TestAssemblyIsPositionIndependent:
 
     def test_stale_fragment_before_a_complete_frame(self):
         assert assemble_gps_frame([FRAME[:9], FRAME]) == FRAME
+
+
+def _tm2_payload(
+    *, flags: int = 0xCD, tow_ms: int = 394722186, sub_ns: int = 63079
+) -> bytes:
+    """A TIM-TM2 payload with the rising and falling edge at the same instant."""
+    return struct.pack(
+        "<BBHHHIIIII", 0, flags, 3, 2447, 2447, tow_ms, sub_ns, tow_ms, sub_ns, 27
+    )
+
+
+class TestTm2Validation:
+    """decode_ubx_tm2 refuses any frame whose timestamp cannot be trusted."""
+
+    def test_real_frames_decode(self):
+        for frame in (FRAME, SPLIT_FRAME, HOSTILE_FRAME):
+            decode_ubx_tm2(frame)
+
+    def test_bad_checksum_raises(self):
+        corrupt = bytearray(FRAME)
+        corrupt[14] ^= 0x01  # one bit of towMsR
+        with pytest.raises(ValueError, match="checksum"):
+            decode_ubx_tm2(bytes(corrupt))
+
+    def test_missing_checksum_raises(self):
+        with pytest.raises(ValueError, match="truncated"):
+            decode_ubx_tm2(FRAME[:-1])
+
+    def test_wrong_message_type_raises(self):
+        body = bytes([0x01, 0x07]) + struct.pack("<H", 28) + _tm2_payload()
+        frame = b"\xb5\x62" + body + bytes(ubx_checksum(body))
+        with pytest.raises(ValueError, match="TIM-TM2"):
+            decode_ubx_tm2(frame)
+
+    def test_time_not_valid_raises(self):
+        with pytest.raises(ValueError, match="not valid"):
+            decode_ubx_tm2(_make_frame(_tm2_payload(flags=0xCD & ~0x40)))
+
+    def test_sub_ms_is_nanoseconds_and_kept_in_time(self):
+        tm2 = decode_ubx_tm2(_make_frame(_tm2_payload(sub_ns=613453)))
+        assert tm2["towSubMsR"] == 613453
+        # 394722186 ms into week 2447 is 13:38:42.186 GPS time; +613.453 µs.
+        assert tm2["timeR"] == datetime(2026, 12, 3, 13, 38, 42, 186613)
+
+
+class TestUtc0SubMicrosecondEdge:
+    """An edge < 1 µs past a whole second still anchors the *next* PPS."""
+
+    def test_sub_microsecond_past_whole_second_rounds_up(self, tmp_path):
+        # 394722000 ms is exactly 13:38:42 GPS; the edge is 500 ns later.
+        frame = _make_frame(_tm2_payload(tow_ms=394722000, sub_ns=500))
+        assert decode_ubx_tm2(frame)["timeR"].microsecond == 0
+        run = tmp_path / "20261203_143436_header000.txt"
+        _write(run, CONFIG_SECTION + _gps_section(frame))
+        utc0, _ = load_header_params(run)
+        assert utc0 == datetime(2026, 12, 3, 13, 38, 43)
+
+    def test_edge_exactly_on_whole_second_is_kept(self, tmp_path):
+        frame = _make_frame(_tm2_payload(tow_ms=394722000, sub_ns=0))
+        run = tmp_path / "20261203_143436_header000.txt"
+        _write(run, CONFIG_SECTION + _gps_section(frame))
+        utc0, _ = load_header_params(run)
+        assert utc0 == datetime(2026, 12, 3, 13, 38, 42)

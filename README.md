@@ -70,7 +70,7 @@ modules = parse_header_run("20260910_094906_header000.txt")
 gps_bytes = next(v for k, v in modules["GPS"].items()
                  if k.startswith("GPS_String"))
 gps_frame = decode_ubx_tm2(gps_bytes)
-print(gps_frame["timeR"])   # UTC datetime of the TIMEPULSE rising edge
+print(gps_frame["timeR"])   # TIMEPULSE rising edge, GPS time (no leap seconds)
 print(gps_frame["accEst"])  # timing accuracy estimate in ns
 ```
 
