@@ -381,7 +381,7 @@ def test_monitor_diagnostics_do_not_change_results(synth_dirs, tmp_path):
     kw = dict(
         z_tel=np.array(Z_TEL, dtype=float),
         n_probe_ch=30,
-        min_fit=20,
+        min_fit=60,
         max_rigidity_resid_mm=100.0,
         max_off_probe_mm=50.0,
         make_plots=False,

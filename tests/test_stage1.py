@@ -44,43 +44,6 @@ def synth(tmp_path_factory):
     return result, out
 
 
-# ── batch fixtures (materialised from reconstruct_stream()) ───────
-
-
-def _materialise(gps, pos, utc0, f0):
-    """Drain reconstruct_stream() into (events, pos_map) for the batch tests."""
-    events = []
-    pos_map = {}
-    for ev, ref in reconstruct_stream(gps, pos, utc0, f0):
-        events.append(ev)
-        pos_map[ev.evt_seq] = ref
-    return events, pos_map
-
-
-@pytest.fixture(scope="module")
-def tel_batch(synth):
-    """Run stage 1 on the telescope detector, materialised to lists."""
-    _result, out = synth
-    tel_dir = out / "telescope"
-    header = next(tel_dir.glob("*_header.txt"))
-    utc0, f0 = load_header_params(header)
-    gps, pos = find_file_pairs(tel_dir)
-    events, pos_map = _materialise(gps, pos, utc0, f0)
-    return events, pos_map, utc0, f0
-
-
-@pytest.fixture(scope="module")
-def prb_batch(synth):
-    """Run stage 1 on the probe detector, materialised to lists."""
-    _result, out = synth
-    prb_dir = out / "probe"
-    header = next(prb_dir.glob("*_header.txt"))
-    utc0, f0 = load_header_params(header)
-    gps, pos = find_file_pairs(prb_dir)
-    events, pos_map = _materialise(gps, pos, utc0, f0)
-    return events, pos_map
-
-
 # ── streaming fixtures ────────────────────────────────────────────
 
 
@@ -176,129 +139,12 @@ class TestFindFilePairs:
         assert pos[0].name.endswith(".bin")
 
 
-# ── batch-API telescope tests ─────────────────────────────────────
-
-
-class TestTelescopeEvents:
-    def test_count(self, tel_batch):
-        events, _, _, _ = tel_batch
-        assert len(events) == _N_TRACKS
-
-    def test_all_good(self, tel_batch):
-        events, _, _, _ = tel_batch
-        bad = [e for e in events if e.quality != Quality.GOOD]
-        assert not bad, f"{len(bad)} events not GOOD"
-
-    def test_monotonic(self, tel_batch):
-        events, _, _, _ = tel_batch
-        for i in range(1, len(events)):
-            assert events[i].t_ns >= events[i - 1].t_ns, (
-                f"Non-monotonic at i={i}: {events[i].t_ns} < {events[i - 1].t_ns}"
-            )
-
-    def test_timestamps_exact(self, tel_batch):
-        events, _, utc0, f0 = tel_batch
-        utc0_ns = _utc_to_ns(utc0)
-        for i, ev in enumerate(events):
-            exp = _expected_ns(utc0_ns, i, f0)
-            assert ev.t_ns == exp, f"evt {i}: got {ev.t_ns}, expected {exp}"
-
-    def test_evt_seq_contiguous(self, tel_batch):
-        events, _, _, _ = tel_batch
-        for i, ev in enumerate(events):
-            assert ev.evt_seq == i
-
-    def test_spacing_100ms(self, tel_batch):
-        events, _, _, _ = tel_batch
-        for i in range(1, len(events)):
-            diff = events[i].t_ns - events[i - 1].t_ns
-            assert diff == 100_000_000, f"Spacing at i={i}: {diff} ns, want 100 ms"
-
-
-class TestTelescopePosMap:
-    def test_coverage(self, tel_batch):
-        _, pos_map, _, _ = tel_batch
-        assert set(pos_map) == set(range(_N_TRACKS))
-
-    def test_file_idx_zero(self, tel_batch):
-        _, pos_map, _, _ = tel_batch
-        assert all(ref.file_idx == 0 for ref in pos_map.values())
-
-    def test_row_offsets(self, tel_batch):
-        _, pos_map, _, _ = tel_batch
-        for i in range(_N_TRACKS):
-            assert pos_map[i].row_offset == i * 16, (
-                f"evt {i}: row_offset={pos_map[i].row_offset}, want {i * 16}"
-            )
-
-    def test_no_split_blocks(self, tel_batch):
-        _, pos_map, _, _ = tel_batch
-        assert all(ref.split_rows == 0 for ref in pos_map.values())
-
-
-# ── batch-API probe tests ─────────────────────────────────────────
-
-
-class TestProbeEvents:
-    def test_count(self, synth, prb_batch):
-        result, _ = synth
-        events, _ = prb_batch
-        assert len(events) == result["n_coincidences"]
-
-    def test_all_good(self, prb_batch):
-        events, _ = prb_batch
-        bad = [e for e in events if e.quality != Quality.GOOD]
-        assert not bad, f"{len(bad)} probe events not GOOD"
-
-    def test_monotonic(self, prb_batch):
-        events, _ = prb_batch
-        for i in range(1, len(events)):
-            assert events[i].t_ns >= events[i - 1].t_ns
-
-    def test_timestamps_match_telescope(self, synth, tel_batch, prb_batch):
-        result, _ = synth
-        tel_evts, _, utc0, f0 = tel_batch
-        prb_evts, _ = prb_batch
-        utc0_ns = _utc_to_ns(utc0)
-        coinc_idx = sorted(result["probe_hits"])
-        for j, prb_ev in enumerate(prb_evts):
-            i = coinc_idx[j]
-            exp = _expected_ns(utc0_ns, i, f0)
-            assert prb_ev.t_ns == exp, (
-                f"probe evt {j} (tel idx {i}): got {prb_ev.t_ns}, expected {exp}"
-            )
-
-    def test_evt_seq_contiguous(self, prb_batch):
-        events, _ = prb_batch
-        for j, ev in enumerate(events):
-            assert ev.evt_seq == j
-
-
-class TestProbePosMap:
-    def test_coverage(self, synth, prb_batch):
-        result, _ = synth
-        _, pos_map = prb_batch
-        n = result["n_coincidences"]
-        assert set(pos_map) == set(range(n))
-
-    def test_no_split_blocks(self, prb_batch):
-        _, pos_map = prb_batch
-        assert all(ref.split_rows == 0 for ref in pos_map.values())
-
-    def test_row_offsets(self, synth, prb_batch):
-        result, _ = synth
-        _, pos_map = prb_batch
-        for i in range(result["n_coincidences"]):
-            assert pos_map[i].row_offset == i * 16
-
-
-# ── streaming-API tests ───────────────────────────────────────────
+# ── reconstruct_stream() tests ────────────────────────────────────
 
 
 class TestReconstructStream:
     """
-    Same assertions as the batch-API test classes, but exercising
-    reconstruct_stream() via the streaming fixtures.
+    Stage 1 on clean synthetic telescope and probe files.
 
     The streaming fixture returns (events, pos_index) where pos_index
     is a plain list: pos_index[evt_seq] == PosRef.

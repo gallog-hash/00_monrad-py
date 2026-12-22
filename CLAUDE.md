@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 # Editable install + dev tooling (run once, or after adding dependencies)
-# All dev deps (pytest, scipy, matplotlib, plotly, ruff) live in the `dev`
+# All dev deps (pytest, pytest-xdist, scipy, matplotlib, plotly, ruff) live in the `dev`
 # dependency-group, which uv installs by default. numpy and scipy are the
 # runtime dependencies; matplotlib is the optional `plot` extra (figures).
 # Use `uv sync --frozen` to match CI exactly.
@@ -14,6 +14,8 @@ uv sync
 
 # Run all tests
 uv run pytest
+# ...or in parallel (as CI does); loadscope keeps module fixtures on one worker
+uv run pytest -n 4 --dist loadscope
 
 # Run a single test file or test function
 pytest tests/test_foo.py

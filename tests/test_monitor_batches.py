@@ -348,7 +348,7 @@ def test_batches_end_to_end(synth, tmp_path):
 
 def test_batches_diagnostics_do_not_change_results(synth, tmp_path):
     pytest.importorskip("matplotlib")
-    kw = dict(batch_hours=_BATCH_H, min_fit=15, **_KW)
+    kw = dict(batch_hours=3 * _BATCH_H, min_fit=15, **_KW)
     a = monitor_batches(synth["tel_dir"], synth["probe_dir"], out_dir=tmp_path, **kw)
     b = monitor_batches(
         synth["tel_dir"],

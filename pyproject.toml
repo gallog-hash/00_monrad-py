@@ -39,4 +39,5 @@ dev = [
     "matplotlib>=3.7",
     "plotly>=5.18",
     "ruff>=0.15.14",
+    "pytest-xdist>=3.6",
 ]
