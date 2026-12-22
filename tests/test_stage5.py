@@ -651,7 +651,7 @@ class TestMinAnchorPlanesTunable:
         # "no_anchor_plane" gate and nothing reaches the χ² search.
         out = tmp_path_factory.mktemp("min_anchor_default")
         reports: list = []
-        _run_fold_pipeline(out, fold=True, on_decode=reports.append)
+        _run_fold_pipeline(out, fold=True, on_decode=reports.append, n_tracks=200)
         assert reports, "no coincidences were decoded at all"
         assert any(r.reason == "no_anchor_plane" for r in reports)
         assert not any(r.accepted for r in reports)
@@ -663,7 +663,7 @@ class TestMinAnchorPlanesTunable:
         out = tmp_path_factory.mktemp("min_anchor_zero")
         reports: list = []
         _run_fold_pipeline(
-            out, fold=True, on_decode=reports.append, min_anchor_planes=0
+            out, fold=True, on_decode=reports.append, min_anchor_planes=0, n_tracks=200
         )
         assert reports, "no coincidences were decoded at all"
         assert not any(r.reason == "no_anchor_plane" for r in reports)
