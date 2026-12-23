@@ -56,7 +56,10 @@ from .cli_args import (
     add_tot_thresh_arg,
     add_tot_weights_arg,
     add_window_s_arg,
+    add_recover_args,
     add_z_tel_arg,
+    recover_dist_from_args,
+    validate_recover_args,
     validate_chi2_track_args,
     validate_fibers_per_ribbon,
     validate_min_fit,
@@ -125,6 +128,7 @@ def monitor_probes(
     make_plots: bool = True,
     chi2_track: float | None = None,
     max_cluster_width: int | None = None,
+    recover_dist_mm: float | None = None,
 ) -> list[list[WindowResult]]:
     """Stream one acquisition and fit N probes' poses independently.
 
@@ -159,6 +163,11 @@ def monitor_probes(
         :class:`~monrad.pose.PoseFitter`, exactly as in
         :func:`~monrad.monitor.timeseries.monitor_probe`. ``None`` keeps
         that fitter's own defaults (4.0 / off).
+    recover_dist_mm:
+        Recover ambiguous probe hits within this distance of their track
+        (:func:`~monrad.pose.recover_ambiguous`, CLI ``--recover-ambiguous``).
+        ``min_fit`` still counts resolved hits only.  ``None`` (the default)
+        disables it.
     Other parameters mirror :func:`~monrad.monitor.timeseries.monitor_probe`
     and apply identically to every probe's independent accumulator.
     """
@@ -250,11 +259,22 @@ def monitor_probes(
             max_pose_jump_mm=max_pose_jump_mm,
             max_pose_jump_deg=max_pose_jump_deg,
             label=f"probe{k + 1}",
+            recover_dist_mm=recover_dist_mm,
         )
         for k in range(len(probes))
     ]
 
     label = static_alignment_label(alignment_path)
+
+    def ambiguous_sink(acc: _WindowAccumulator):
+        # Reads ``label`` when called, i.e. the current cluster's.
+        return lambda amb: acc.push_ambiguous(
+            amb._replace(track=amb.track._replace(alignment_label=label))
+        )
+
+    if recover_dist_mm is not None:
+        for fitter, acc in zip(fitters, accumulators):
+            fitter.on_ambiguous = ambiguous_sink(acc)
     for cluster in build_cluster_stream(tel, probes):
         if schedule is not None:
             t_ns = _cluster_tel_time(cluster, tel_id=0)
@@ -291,7 +311,11 @@ def monitor_probes(
                 f"max={rms_vals.max():.1f} mm"
             )
         if out_dir is not None:
-            _write_csv(results, out_dir / f"pose_timeseries_probe{k + 1}.csv")
+            _write_csv(
+                results,
+                out_dir / f"pose_timeseries_probe{k + 1}.csv",
+                with_recovered=recover_dist_mm is not None,
+            )
             if make_plots and results:
                 _plot_timeseries(results, out_dir / f"pose_timeseries_probe{k + 1}.png")
             print(f"Probe {k + 1}: wrote {len(results)} window(s) to {out_dir}")
@@ -374,6 +398,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_alignment_arg(p)
     add_out_arg(p, default=Path("./pipeline_out/multiprobe"))
     add_chi2_track_args(p, shared_across_probes=True)
+    add_recover_args(p, help_suffix=" Applied independently per probe.")
     add_tot_thresh_arg(p)
     add_tot_weights_arg(p)
     add_no_plots_arg(p)
@@ -394,6 +419,7 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.Namespace, set[
         )
         validate_fibers_per_ribbon(args.fibers_per_ribbon)
         validate_chi2_track_args(args)
+        validate_recover_args(args)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -463,6 +489,17 @@ def main(argv: list[str] | None = None) -> None:
         args.max_cluster_width,
         _tag("max_cluster_width"),
     )
+    logger.info(
+        "  recover_ambiguous:   %s  %s",
+        args.recover_ambiguous,
+        _tag("recover_ambiguous"),
+    )
+    if args.recover_ambiguous:
+        logger.info(
+            "  recover_max_dist_mm: %s  %s",
+            args.recover_max_dist_mm,
+            _tag("recover_max_dist_mm"),
+        )
     logger.info("  no_plots:            %s  %s", args.no_plots, _tag("no_plots"))
 
     all_results = monitor_probes(
@@ -485,6 +522,7 @@ def main(argv: list[str] | None = None) -> None:
         make_plots=not args.no_plots,
         chi2_track=args.chi2_track,
         max_cluster_width=args.max_cluster_width,
+        recover_dist_mm=recover_dist_from_args(args),
     )
     for k, results in enumerate(all_results):
         print(f"Probe {k + 1}: fitted {len(results)} window(s).")

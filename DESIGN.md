@@ -998,6 +998,46 @@ for cluster in coincidence_stream([tel_stream_b, prb_stream],
 time; it is applied to telescope hits at the next refit.
 
 
+### 8.9 Recovery of ambiguous probe hits (opt-in)
+
+By default a coincidence is kept only if its probe hit resolves on both axes;
+the others are rejected as `probe_quality`. With `--recover-ambiguous`,
+`recover_ambiguous()` (`pose/recovery.py`) uses them in a second pass:
+
+1. Fit a seed pose on the resolved hits (after the pre-fit gates), as usual.
+2. For each event with an accepted track and several probe candidates, project
+   the track to the probe plane and take the nearest candidate inside the
+   footprint, if within `--recover-max-dist-mm` (default 20 mm).
+3. Refit on resolved + recovered hits. Repeat 2-3 from the full pool until the
+   choices stop changing (at most 10 refits).
+
+**Seed check.** The match rate must exceed, by 3σ, the *chance rate*: the same
+fraction with candidates swapped between events. It is tested at the seed and
+at the final pose; if it fails, the seed pose is returned unchanged. A seed
+displaced by about 100 mm was rejected in all of 300 synthetic datasets.
+
+**`min_fit` counts resolved hits only**, so recovery improves precision but
+never allows a shorter window or fills a batch.
+
+**Bias.** The nearest candidate is not always the true one, and a distance cut
+truncates the residuals. In 150 synthetic datasets at `z_p` = 300 mm (86 %
+ambiguous) the 20 mm default chose no wrong candidate, and gave the errors and
+unit-width pulls of a fit with every hit resolved. At `z_p` = 2000 mm, where
+20 mm is only about 2σ of the track error, 9 % of the choices were wrong and
+the pulls widened to 1.4-1.6. The distance should therefore stay above 3σ; a
+warning is logged when it does not.
+
+A wide distance is not enough once the track error reaches the spacing between
+candidates (20 mm or more). At `z_p` = 5000 mm (σ about 23 mm per axis,
+120 datasets with about 11 resolved and 72 ambiguous hits) an 80 mm distance
+still halved the pose errors, but 38 % of the choices were wrong and the pulls
+were 1.2-1.5 wide: multiply the reported errors by about 1.5 there. A second
+warning is logged from σ = 10 mm, half the closest spacing, where a 1σ error
+can already make a wrong candidate the nearest. With 60 larger datasets (47 resolved hits) `z_p` also came
+out low by about half its reported error. At 20 mm the errors barely improved
+and the pulls were 1.6-1.8 wide. The chance rate at 120 mm is 87 %, so with
+few events the seed check starts to reject good seeds.
+
 ## 9. Module layout
 
 ```
@@ -1025,6 +1065,7 @@ src/monrad/                  # each stage is a domain package; the public API
         optimize.py      # fit_probe_pose() + line-fit / residual helpers
         fitter.py        # PoseFitter, _decode_cluster()
         gating.py        # gate_and_fit(): bootstrapped pre-fit gates + fit
+        recovery.py      # recover_ambiguous(): opt-in second pass (§8.9)
     diagnostics/     # --diagnostics figures (funnel, Mahalanobis, probe
                      # plane, χ²(θ), χ²(z_p) profile); matplotlib optional
     synthetic/       # generate() — synthetic dataset for testing
@@ -1054,6 +1095,7 @@ Key types:
 | `PlaneCorrection` | `alignment` | `(delta_x, delta_y, rotation_z, delta_z, tilt_x, tilt_y)` |
 | `AlignmentCorrection` | `alignment` | list of `PlaneCorrection` + `needs_correction` |
 | `Coincidence` | `pose` | decoded coincidence ready for pose fit |
+| `AmbiguousCoincidence` | `pose` | accepted track + per-axis probe candidates; no probe hit until recovery picks one (§8.9) |
 | `DecodeReport` | `pose` | per-cluster decode outcome (`accepted`, `reason`, `cand_counts`, `chi2`, `prb_quality`, `tel_quality`); `GATE_ORDER` is the rejection-funnel order |
 | `PoseResult` | `pose` | full fit bundle (params, cov, diagnostics) |
 

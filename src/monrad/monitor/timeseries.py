@@ -60,12 +60,15 @@ import numpy as np
 
 from ..alignment import AlignmentCorrection, load_alignment
 from ..pose import (
+    AmbiguousCoincidence,
     Coincidence,
     PoseFitter,
     PoseResult,
+    RecoveryResult,
     filter_off_probe,
     filter_rigidity,
     fit_probe_pose,
+    recover_ambiguous,
     rigidity_scores,
     split_by_score,
 )
@@ -87,7 +90,10 @@ from .cli_args import (
     add_telescope_arg,
     add_tot_thresh_arg,
     add_tot_weights_arg,
+    add_recover_args,
     add_z_tel_arg,
+    recover_dist_from_args,
+    validate_recover_args,
     validate_chi2_track_args,
     validate_fibers_per_ribbon,
     validate_min_fit,
@@ -98,6 +104,7 @@ from ..diagnostics import (
     RigidityScores,
     decode_steps,
     mahalanobis_step,
+    recovery_step,
     require_matplotlib,
 )
 from .batches import (
@@ -212,6 +219,7 @@ class WindowResult:
     # window straddled an AlignmentSchedule boundary, so a mixed-alignment
     # window is visible rather than silently attributed to one correction.
     alignment_label: str = ""
+    n_recovered: int = 0  # inliers that were ambiguous probe hits
 
 
 @dataclass
@@ -240,6 +248,7 @@ class WindowEvent:
     # gate did not run, or fewer than 3 coincidences reached it).
     rigidity_scores: np.ndarray | None = None
     rigidity_z_ref: float | None = None
+    recovery: RecoveryResult | None = None  # None when recovery is off
 
 
 def _utc(t_ns: float) -> datetime:
@@ -278,6 +287,7 @@ class _WindowAccumulator:
         max_pose_jump_deg: float | None = None,
         label: str = "",
         on_window: Callable[[WindowEvent], None] | None = None,
+        recover_dist_mm: float | None = None,
     ) -> None:
         self.z_corr = z_corr
         self.alignment = alignment
@@ -291,6 +301,7 @@ class _WindowAccumulator:
         self.max_pose_jump_mm = max_pose_jump_mm
         self.max_pose_jump_deg = max_pose_jump_deg
         self.label = label
+        self.recover_dist_mm = recover_dist_mm
         self._prefix = f"{label}: " if label else ""
         self.raw_cap = min_fit * RAW_CAP_MULTIPLIER
 
@@ -299,6 +310,7 @@ class _WindowAccumulator:
         self.cold_start_z_ref: float | None = None
         self.cold_start_n = 0
         self.batch: list[Coincidence] = []
+        self.ambiguous: list[AmbiguousCoincidence] = []
         self.win_start_ns: int | None = None
         self._max_u_seen = 0.0
         self._max_v_seen = 0.0
@@ -313,7 +325,7 @@ class _WindowAccumulator:
         self._last_rigidity_scores: np.ndarray | None = None
         self._last_rigidity_z_ref: float | None = None
 
-    def _emit(self, status, utc_start, utc_end, pose=None) -> None:
+    def _emit(self, status, utc_start, utc_end, pose=None, recovery=None) -> None:
         if self.on_window is not None:
             self.on_window(
                 WindowEvent(
@@ -324,6 +336,7 @@ class _WindowAccumulator:
                     rigidity_dropped=self._last_rigidity_dropped,
                     off_probe_dropped=self._last_off_probe_dropped,
                     pose=pose,
+                    recovery=recovery,
                     rigidity_scores=self._last_rigidity_scores,
                     rigidity_z_ref=self._last_rigidity_z_ref,
                 )
@@ -441,6 +454,7 @@ class _WindowAccumulator:
             sigma_theta=math.sqrt(abs(pose.cov[2, 2])),
             resid_rms=rms,
             alignment_label=",".join(labels),
+            n_recovered=sum(co.recovered for co in pose.inliers),
         )
         self.results.append(result)
         self.prev_pose = pose
@@ -448,9 +462,18 @@ class _WindowAccumulator:
 
     def _reset_batch(self) -> None:
         self.batch = []
+        self.ambiguous = []
         self.win_start_ns = None
         self.cold_start_z_ref = None
         self.cold_start_n = 0
+
+    def push_ambiguous(self, amb: AmbiguousCoincidence) -> None:
+        """Add an ambiguous event to the open window's recovery pool.
+
+        It never opens, fills or closes a window; one that arrives between two
+        windows joins the next.
+        """
+        self.ambiguous.append(amb)
 
     def push(self, co: Coincidence) -> WindowResult | None:
         """Append one decoded coincidence; return a new WindowResult if a window closed.
@@ -533,6 +556,26 @@ class _WindowAccumulator:
                 len(pose.outliers),
             )
 
+        recovery: RecoveryResult | None = None
+        if self.recover_dist_mm is not None:
+            recovery = recover_ambiguous(
+                working,
+                self.ambiguous,
+                pose,
+                self.z_corr,
+                self.alignment,
+                probe_size_mm=self.probe_size_mm,
+                max_dist_mm=self.recover_dist_mm,
+            )
+            pose = recovery.pose
+            logger.info(
+                "%sWindow %s–%s: %s",
+                self._prefix,
+                utc_start.isoformat(),
+                utc_end.isoformat(),
+                recovery.describe(),
+            )
+
         continuity_ok = True
         if (
             self.max_pose_jump_mm is not None or self.max_pose_jump_deg is not None
@@ -562,7 +605,11 @@ class _WindowAccumulator:
             self._record(pose, utc_start, utc_end, working) if continuity_ok else None
         )
         self._emit(
-            "ok" if continuity_ok else "dropped_pose_jump", utc_start, utc_end, pose
+            "ok" if continuity_ok else "dropped_pose_jump",
+            utc_start,
+            utc_end,
+            pose,
+            recovery,
         )
         self._reset_batch()
         return result
@@ -626,6 +673,7 @@ def monitor_probe(
     chi2_track: float | None = None,
     max_cluster_width: int | None = None,
     diagnostics: bool = False,
+    recover_dist_mm: float | None = None,
 ) -> list[WindowResult]:
     """Stream an acquisition and fit the probe pose in successive batches.
 
@@ -736,6 +784,11 @@ def monitor_probe(
         Cap on the per-axis merged-channel width a hit's centroid may be
         built from (see :class:`~monrad.pose.PoseFitter`).  ``None`` (the
         default) disables the cap — current behaviour.
+    recover_dist_mm:
+        Recover ambiguous probe hits within this distance of their track
+        (:func:`~monrad.pose.recover_ambiguous`, CLI ``--recover-ambiguous``).
+        ``min_fit`` still counts resolved hits only.  ``None`` (the default)
+        disables it.
     diagnostics:
         Write diagnostic figures for every closed window under
         ``<out_dir>/diagnostics/<UTC start>/`` (see
@@ -806,6 +859,7 @@ def monitor_probe(
         max_pose_jump_mm=max_pose_jump_mm,
         max_pose_jump_deg=max_pose_jump_deg,
         on_window=on_window,
+        recover_dist_mm=recover_dist_mm,
     )
 
     stream = stream_coincidences(
@@ -822,6 +876,7 @@ def monitor_probe(
         chi2_track=chi2_track,
         max_cluster_width=max_cluster_width,
         on_decode=None if diag is None else diag.on_decode,
+        on_ambiguous=None if recover_dist_mm is None else acc.push_ambiguous,
     )
     for co in stream:
         acc.push(co)
@@ -841,7 +896,11 @@ def monitor_probe(
     if out_dir is not None:
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        _write_csv(results, out_dir / "pose_timeseries.csv")
+        _write_csv(
+            results,
+            out_dir / "pose_timeseries.csv",
+            with_recovered=recover_dist_mm is not None,
+        )
         if make_plots and results:
             _plot_timeseries(results, out_dir / "pose_timeseries.png")
         print(f"Wrote {len(results)} window(s) to {out_dir}")
@@ -908,6 +967,8 @@ def _make_window_diagnostics_hook(
                     )
             if ev.status == "dropped_raw_cap":
                 append_rejection(funnel, "min_fit at raw cap", "window dropped")
+            if ev.recovery is not None:
+                funnel.steps.append(recovery_step(ev.recovery))
             if ev.pose is not None:
                 funnel.steps.append(mahalanobis_step(ev.pose))
             if ev.status == "dropped_pose_jump":
@@ -934,7 +995,9 @@ def _make_window_diagnostics_hook(
 # ── CSV output ────────────────────────────────────────────────────────────────
 
 
-def _write_csv(results: list[WindowResult], path: Path) -> None:
+def _write_csv(
+    results: list[WindowResult], path: Path, *, with_recovered: bool = False
+) -> None:
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(
@@ -953,6 +1016,7 @@ def _write_csv(results: list[WindowResult], path: Path) -> None:
                 "resid_rms",
                 "alignment_label",
             ]
+            + (["n_recovered"] if with_recovered else [])
         )
         for r in results:
             w.writerow(
@@ -971,6 +1035,7 @@ def _write_csv(results: list[WindowResult], path: Path) -> None:
                     f"{r.resid_rms:.6g}",
                     r.alignment_label,
                 ]
+                + ([r.n_recovered] if with_recovered else [])
             )
 
 
@@ -1104,6 +1169,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_alignment_arg(p)
     add_out_arg(p, default=Path("./pipeline_out/monitor"))
     add_chi2_track_args(p)
+    add_recover_args(p)
     add_tot_thresh_arg(p)
     add_tot_weights_arg(p)
     add_no_plots_arg(p)
@@ -1118,6 +1184,7 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.Namespace, set[
         validate_min_fit(args.min_fit)
         validate_fibers_per_ribbon([args.fibers_per_ribbon])
         validate_chi2_track_args(args)
+        validate_recover_args(args)
     except ValueError as exc:
         parser.error(str(exc))
     if args.diagnostics:
@@ -1216,6 +1283,17 @@ def main(argv: list[str] | None = None) -> None:
         args.max_cluster_width,
         _tag("max_cluster_width"),
     )
+    logger.info(
+        "  recover_ambiguous:   %s  %s",
+        args.recover_ambiguous,
+        _tag("recover_ambiguous"),
+    )
+    if args.recover_ambiguous:
+        logger.info(
+            "  recover_max_dist_mm: %s  %s",
+            args.recover_max_dist_mm,
+            _tag("recover_max_dist_mm"),
+        )
     logger.info("  no_plots:            %s  %s", args.no_plots, _tag("no_plots"))
     logger.info("  diagnostics:         %s  %s", args.diagnostics, _tag("diagnostics"))
 
@@ -1243,6 +1321,7 @@ def main(argv: list[str] | None = None) -> None:
         chi2_track=args.chi2_track,
         max_cluster_width=args.max_cluster_width,
         diagnostics=args.diagnostics,
+        recover_dist_mm=recover_dist_from_args(args),
     )
     print(f"Fitted {len(results)} window(s).")
     for r in results:
@@ -1279,6 +1358,7 @@ def _main_batches(args: argparse.Namespace) -> None:
             chi2_track=args.chi2_track,
             max_cluster_width=args.max_cluster_width,
             diagnostics=args.diagnostics,
+            recover_dist_mm=recover_dist_from_args(args),
         )
     except BatchUnderfilledError as exc:
         _print_batches(exc.results)

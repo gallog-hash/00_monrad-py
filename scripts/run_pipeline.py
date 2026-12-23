@@ -105,11 +105,14 @@ from monrad.monitor.cli_args import (
     add_max_rigidity_resid_mm_arg,
     add_min_anchor_planes_arg,
     add_out_arg,
+    add_recover_args,
     add_telescope_arg,
     add_tot_thresh_arg,
     add_tot_weights_arg,
+    recover_dist_from_args,
     validate_chi2_track_args,
     validate_fibers_per_ribbon,
+    validate_recover_args,
 )
 from monrad.monitor.io import (
     DEFAULT_N_PROBE_CH,
@@ -129,7 +132,9 @@ from monrad.diagnostics import (
 )
 from monrad.pose import (
     _CHI2_TRACK,
+    DEFAULT_RECOVER_DIST_MM,
     GATE_ORDER,
+    AmbiguousCoincidence,
     Coincidence,
     DecodeReport,
     PoseFitter,
@@ -224,6 +229,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "(pip install monrad[plot]).",
     )
     add_chi2_track_args(p)
+    add_recover_args(p)
     return p
 
 
@@ -237,6 +243,7 @@ def _parse_args() -> tuple[argparse.Namespace, set[str]]:
         parser.error(str(exc))
     try:
         validate_chi2_track_args(args)
+        validate_recover_args(args)
     except ValueError as exc:
         parser.error(str(exc))
     if args.diagnostics:
@@ -478,6 +485,7 @@ def main() -> None:
     max_off_probe_mm: float | None = args.max_off_probe_mm
     chi2_track: float | None = args.chi2_track
     max_cluster_width: int | None = args.max_cluster_width
+    recover_dist_mm = recover_dist_from_args(args)
     probe_size_mm = n_probe_ch * 10.0
 
     lines: list[str] = []
@@ -522,6 +530,16 @@ def main() -> None:
         lines,
         f"  max_cluster_width:  {max_cluster_width}  {_tag('max_cluster_width')}",
     )
+    _emit(
+        lines,
+        f"  recover_ambiguous:  {args.recover_ambiguous}  {_tag('recover_ambiguous')}",
+    )
+    if args.recover_ambiguous:
+        _emit(
+            lines,
+            f"  recover_max_dist_mm: {args.recover_max_dist_mm:g}  "
+            f"{_tag('recover_max_dist_mm')}",
+        )
     _emit(lines)
 
     # ── Load both detectors ──────────────────────────────────────────────
@@ -681,6 +699,7 @@ def main() -> None:
             for k in range(3):
                 tel_q_dist[k][r.tel_quality[k]] += 1
 
+    ambiguous: list[AmbiguousCoincidence] = []
     fitter = PoseFitter(
         tel_z=z_tel,
         alignment=alignment,
@@ -695,6 +714,7 @@ def main() -> None:
         on_decode=_on_decode,
         chi2_track=chi2_track,
         max_cluster_width=max_cluster_width,
+        on_ambiguous=None if recover_dist_mm is None else ambiguous.append,
     )
 
     n_coinc = 0
@@ -729,6 +749,8 @@ def main() -> None:
         max_off_probe_mm=max_off_probe_mm,
         min_fit=PoseFitter.MIN_FIT,
         allow_bypass=True,
+        ambiguous=None if recover_dist_mm is None else ambiguous,
+        recover_dist_mm=recover_dist_mm or DEFAULT_RECOVER_DIST_MM,
     )
     z_ref_bootstrap = gated.z_ref
     rigidity_fallback = gated.rigidity.bypassed
@@ -876,6 +898,21 @@ def main() -> None:
                     lines,
                     f"    dropped {n_off_probe_dropped}   survivors -> {n_kept}",
                 )
+        _emit(lines)
+
+    if gated.recovery is not None:
+        rec = gated.recovery
+        seed = rec.seed_pose
+        _emit(lines, "  Ambiguous probe-hit recovery:")
+        _emit(
+            lines,
+            f"    seed pose (resolved hits): t_x={seed.t_x:+.1f} t_y={seed.t_y:+.1f} "
+            f"theta={math.degrees(seed.theta):+.1f} z_p={seed.z_p:+.1f} mm   "
+            f"n_inliers={seed.n_inliers}",
+        )
+        _emit(lines, f"    {rec.describe()}")
+        if rec.accepted:
+            _emit(lines, f"    refits = {rec.n_iter}   converged = {rec.converged}")
         _emit(lines)
 
     # ── Print stage 5 ────────────────────────────────────────────────────

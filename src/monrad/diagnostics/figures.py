@@ -130,6 +130,8 @@ def plot_funnel(funnel: Funnel, path: Path) -> None:
             note = f"{cnt}   skipped (< 3 reached it)"
         elif st.status == REJECTED:
             note = f"{cnt}   window rejected (−{st.n_removed})"
+        elif st.n_removed < 0:
+            note = f"{cnt}   (+{-st.n_removed})"
         else:
             note = f"{cnt}   (−{st.n_removed})"
         ax.text(

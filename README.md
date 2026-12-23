@@ -229,6 +229,28 @@ the batch under-filled), and `--max-pose-jump-mm/-deg` are rejected.
 RAM scales with the batch duration (the open batch plus one held back for a
 possible backward merge).
 
+#### Recovering ambiguous probe hits (`--recover-ambiguous`)
+
+A probe hit that allows several positions is normally dropped, which can be
+most of the coincidences. `--recover-ambiguous` (`run_pipeline.py`,
+`monrad-monitor` in both modes, `monrad-multiprobe`) adds a second pass: the
+pose fitted from the resolved hits predicts where each ambiguous event's track
+crosses the probe, the nearest candidate within `--recover-max-dist-mm`
+(default 20) is taken, and the pose is refitted on both sets (DESIGN.md §8.9).
+
+- `--min-fit` still counts **resolved hits only**: precision improves, but
+  windows and batches do not get shorter.
+- If the matches do not clearly exceed the chance rate, nothing is recovered
+  and the resolved-only pose is kept; the log line gives both rates.
+- Keep the distance above 3σ of the track error at the probe. A tighter one
+  makes the reported errors too small, and is warned about.
+- With a far probe (track error of 20 mm or more, e.g. 5 m) many choices are
+  wrong at any distance: the pose still improves, but the reported errors are
+  up to about 1.5 times too small. A warning is logged from a track error of
+  10 mm.
+- The CSV files gain an `n_recovered` column (recovered hits among the
+  inliers), and the funnel figure an "ambiguous hits recovered" step.
+
 #### Diagnostic figures (`--diagnostics`)
 
 `monrad-monitor --diagnostics` (both modes) and `scripts/run_pipeline.py

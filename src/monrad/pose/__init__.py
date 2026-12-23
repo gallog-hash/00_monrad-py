@@ -5,6 +5,7 @@ with covariance via the four-step optimizer (DESIGN.md §8).
 """
 
 from .types import (
+    AmbiguousCoincidence as AmbiguousCoincidence,
     Coincidence as Coincidence,
     DecodeReport as DecodeReport,
     GATE_ORDER as GATE_ORDER,
@@ -21,6 +22,11 @@ from .optimize import (
     _sigma_tel_at_z as _sigma_tel_at_z,
     _tel_line_fit as _tel_line_fit,
     _MIN_COINCS as _MIN_COINCS,
+)
+from .recovery import (
+    DEFAULT_RECOVER_DIST_MM as DEFAULT_RECOVER_DIST_MM,
+    RecoveryResult as RecoveryResult,
+    recover_ambiguous as recover_ambiguous,
 )
 from .gating import (
     GatedFit as GatedFit,

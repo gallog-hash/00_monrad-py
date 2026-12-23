@@ -217,6 +217,24 @@ def _ch_to_u64(
     return y_rib | (y_fib << 10) | (x_rib << 32) | (x_fib << 42) | (gen << 52)
 
 
+def _ghost_bits(ch: int, n_ch: int, n: int, rng: np.random.Generator) -> int:
+    """One extra ribbon and one extra fiber bit (20-bit field) for channel ch.
+
+    Neither is adjacent to the true bit, and the ghost channels they make lie
+    inside the footprint where the channel count allows it, so the axis
+    decodes as ambiguous with up to 2 x 2 candidates.
+    """
+    r, f = divmod(ch, n)
+    ribbons = [k for k in range((n_ch - 1) // n + 1) if abs(k - r) > 1]
+    fibers = [k for k in range(min(n, n_ch)) if abs(k - f) > 1]
+    bits = 0
+    if ribbons:
+        bits |= 1 << int(rng.choice(ribbons))
+    if fibers:
+        bits |= 1 << (10 + int(rng.choice(fibers)))
+    return bits
+
+
 def _gps_rec(tick: int, gen: int, pps: bool) -> int:
     return tick | (gen << 52) | ((1 << 63) if pps else 0)
 
@@ -318,6 +336,7 @@ def generate(
     z_tel_tilts: dict[int, tuple[float, float]] | None = None,
     tel_cluster_widths: dict[int, tuple[int, int]] | None = None,
     probe_cluster_width: tuple[int, int] | None = None,
+    probe_ambiguous_rate: float = 0.0,
 ) -> dict:
     """
     Write synthetic telescope + probe files to out_dir.
@@ -377,6 +396,12 @@ def generate(
                      is True.
     probe_cluster_width : optional (width_x, width_y) — same idea for the
                      probe plane's hit.
+    probe_ambiguous_rate : probability (0-1) that a probe hit also fires one
+                     unrelated ribbon and one unrelated fiber bit on each
+                     axis, inside the footprint, so it decodes as
+                     'unresolved' with the true position among its
+                     candidates.  Drawn from its own random stream: tracks
+                     and every other word are the same at any rate.
     n_probe_fibers_per_ribbon : fiber×ribbon combine factor (DESIGN.md
                      §2.4) for the probe's encoding only — number of fiber
                      positions wired per ribbon channel.  Defaults to 10
@@ -386,6 +411,7 @@ def generate(
     Returns a dict with keys:
       tracks          list of (a_x, b_x, a_y, b_y)
       probe_hits      dict {track_index: (c_u, c_v)}
+      probe_ambiguous set of track indices given ghost bits
       n_coincidences  int
       tel_dir, probe_dir  Path
       pose            (t_x, t_y, theta, z_p)
@@ -494,8 +520,16 @@ def generate(
     gen = 0
     prb_wx, prb_wy = probe_cluster_width or (1, 1)
     prb_blocks: list[list[int]] = []
+    ghost_rng = np.random.default_rng([seed, 1])
+    probe_ambiguous: set[int] = set()
     for i in coinc_idx:
         cu, cv = probe_hits[i]
+        ghosts = 0
+        if ghost_rng.random() < probe_ambiguous_rate:
+            probe_ambiguous.add(i)
+            n = n_probe_fibers_per_ribbon
+            ghosts = _ghost_bits(cv, n_probe_ch, n, ghost_rng)
+            ghosts |= _ghost_bits(cu, n_probe_ch, n, ghost_rng) << 32
         prb_blocks.append(
             [
                 _ch_to_u64(
@@ -506,6 +540,7 @@ def generate(
                     width_y=prb_wy,
                     n=n_probe_fibers_per_ribbon,
                 )
+                | ghosts
             ]
         )
         gen = (gen + 1) % 2048
@@ -524,6 +559,7 @@ def generate(
     return {
         "tracks": tracks,
         "probe_hits": probe_hits,
+        "probe_ambiguous": probe_ambiguous,
         "n_coincidences": len(probe_hits),
         "tel_dir": tel_dir,
         "probe_dir": prb_dir,

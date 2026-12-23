@@ -18,11 +18,18 @@ from ..decoders.position import POS_HALF_BITS
 from ..reconstruction import (
     GOOD_QUALITIES,
     decode_position,
+    reconstruct_axis_candidates,
     reconstruct_plane_candidates,
 )
 from ..timing import PosRef
 from .optimize import _fit_triple, fit_probe_pose, tel_align_arrays
-from .types import Coincidence, DecodeReport, PoseResult, TelescopeTrackResult
+from .types import (
+    AmbiguousCoincidence,
+    Coincidence,
+    DecodeReport,
+    PoseResult,
+    TelescopeTrackResult,
+)
 
 _CHI2_TRACK = 4.0  # telescope line-fit χ² threshold — DESIGN.md §8.2
 N_TEL_PLANES = 3  # telescope planes the combinatorial search fits a line through
@@ -53,6 +60,7 @@ class PoseFitter:
         prb_fibers_per_ribbon: int = POS_HALF_BITS,
         chi2_track: float | None = None,
         max_cluster_width: int | None = None,
+        on_ambiguous: Callable[[AmbiguousCoincidence], None] | None = None,
     ) -> None:
         if not 0 <= min_anchor_planes <= N_TEL_PLANES:
             raise ValueError(
@@ -79,6 +87,10 @@ class PoseFitter:
         self.prb_fibers_per_ribbon = prb_fibers_per_ribbon
         self.chi2_track = _CHI2_TRACK if chi2_track is None else chi2_track
         self.max_cluster_width = max_cluster_width
+        # Called with each event dropped as "probe_quality" that still has
+        # candidate positions on both probe axes (see monrad.pose.recovery).
+        # The event stays rejected here either way; None skips the work.
+        self.on_ambiguous = on_ambiguous
         self._coincs: list[Coincidence] = []
         self._since_last = 0
         self.result: PoseResult | None = None
@@ -347,6 +359,8 @@ class PoseFitter:
                 prb_quality=prb_hit.quality,
                 tel_quality=tel_quality,
             )
+            if self.on_ambiguous is not None:
+                self._report_ambiguous(prb_ref, tel_result)
             return None
 
         self._fire_report(
@@ -370,6 +384,37 @@ class PoseFitter:
             tel_quality=tel_quality,
             t_ns=tel_result.t_ns,
         )
+
+    def _report_ambiguous(
+        self, prb_ref: PosRef, tel_result: TelescopeTrackResult
+    ) -> None:
+        """Pass an unresolved probe hit's candidates to ``on_ambiguous``."""
+        assert self.on_ambiguous is not None and tel_result.tel_quality is not None
+        cands_u, cands_v = reconstruct_axis_candidates(
+            prb_ref,
+            self.prb_pos_paths,
+            tot_thresh=self.tot_thresh,
+            tot_weights=self.tot_weights,
+            n_fibers_per_ribbon=self.prb_fibers_per_ribbon,
+            max_cluster_width=self.max_cluster_width,
+        )
+        if not cands_u or not cands_v:
+            return
+        track = Coincidence(
+            a_x=tel_result.a_x,
+            b_x=tel_result.b_x,
+            a_y=tel_result.a_y,
+            b_y=tel_result.b_y,
+            cov_ab_x=tel_result.cov_ab_x,
+            cov_ab_y=tel_result.cov_ab_y,
+            u=math.nan,
+            v=math.nan,
+            sigma_prb_x=math.nan,
+            sigma_prb_y=math.nan,
+            tel_quality=tel_result.tel_quality,
+            t_ns=tel_result.t_ns,
+        )
+        self.on_ambiguous(AmbiguousCoincidence(track, tuple(cands_u), tuple(cands_v)))
 
     def _refit(self) -> "PoseResult":
         result = fit_probe_pose(

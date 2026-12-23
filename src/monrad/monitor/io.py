@@ -24,7 +24,7 @@ from ..alignment.io import TIME_SCALE
 from ..coincidence import coincidence_stream
 from ..decoders.header import gps_utc_offset
 from ..decoders.position import POS_HALF_BITS
-from ..pose import Coincidence, DecodeReport, PoseFitter
+from ..pose import AmbiguousCoincidence, Coincidence, DecodeReport, PoseFitter
 from ..reconstruction import decode_position
 from ..synthetic.generate import STRIP_MM
 from ..timing import (
@@ -525,6 +525,7 @@ def stream_coincidences(
     on_decode: Callable[[DecodeReport], None] | None = None,
     on_tel_event: Callable[[int], None] | None = None,
     on_cluster: Callable[[int | None], None] | None = None,
+    on_ambiguous: Callable[[AmbiguousCoincidence], None] | None = None,
 ) -> Iterator[Coincidence]:
     """Yield decoded probe–telescope coincidences for one acquisition.
 
@@ -567,7 +568,18 @@ def stream_coincidences(
     on_cluster : optional callback called once per cluster, before it is
     decoded (so before its ``on_decode`` report), with the cluster's telescope
     event time, or ``None`` if the cluster has no single telescope entry.
+
+    on_ambiguous : optional callback called with each event whose track was
+    accepted but whose probe hit has several candidates
+    (:class:`~monrad.pose.AmbiguousCoincidence`), labelled like the yielded
+    coincidences.  Those events are still not yielded.
     """
+    label = alignment_label
+
+    def label_ambiguous(amb: AmbiguousCoincidence) -> None:
+        assert on_ambiguous is not None
+        on_ambiguous(amb._replace(track=amb.track._replace(alignment_label=label)))
+
     fitter = PoseFitter(
         tel_z=z_tel,
         alignment=alignment,
@@ -582,8 +594,8 @@ def stream_coincidences(
         chi2_track=chi2_track,
         max_cluster_width=max_cluster_width,
         on_decode=on_decode,
+        on_ambiguous=None if on_ambiguous is None else label_ambiguous,
     )
-    label = alignment_label
     tel_stream = reconstruct_stream(tel.gps_paths, tel.pos_paths, tel.utc0, tel.f0)
     if on_tel_event is not None:
         tel_stream = _observe_times(tel_stream, on_tel_event)

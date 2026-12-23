@@ -36,7 +36,8 @@ from .optimize import (
     rigidity_scores,
     split_by_score,
 )
-from .types import Coincidence, PoseResult
+from .recovery import DEFAULT_RECOVER_DIST_MM, RecoveryResult, recover_ambiguous
+from .types import AmbiguousCoincidence, Coincidence, PoseResult
 
 
 @dataclass
@@ -87,6 +88,8 @@ class GatedFit:
     z_ref          the rigidity gate's bootstrap ``z_p`` (``None`` unless it ran).
     off_probe      outcome of the off-probe footprint gate.
     ref_pose       the off-probe gate's bootstrap pose (``None`` unless it ran).
+    recovery       outcome of the ambiguous-hit recovery (``None`` unless
+                   ``ambiguous`` was given and a pose was fitted).
     """
 
     accepted: list[Coincidence]
@@ -96,6 +99,12 @@ class GatedFit:
     off_probe: GateOutcome
     z_ref: float | None = None
     ref_pose: PoseResult | None = None
+    recovery: RecoveryResult | None = None
+
+    @property
+    def seed_pose(self) -> PoseResult | None:
+        """The fit on resolved hits only (``pose`` itself without recovery)."""
+        return self.pose if self.recovery is None else self.recovery.seed_pose
 
 
 def gate_and_fit(
@@ -108,6 +117,9 @@ def gate_and_fit(
     max_off_probe_mm: float | None = None,
     min_fit: int = _MIN_COINCS,
     allow_bypass: bool = True,
+    ambiguous: list[AmbiguousCoincidence] | None = None,
+    recover_dist_mm: float = DEFAULT_RECOVER_DIST_MM,
+    min_seed_inliers: int = _MIN_COINCS,
 ) -> GatedFit:
     """Run the optional pre-fit gates on *coincs*, then fit the probe pose.
 
@@ -132,6 +144,12 @@ def gate_and_fit(
         behaviour); ``False`` applies the gate anyway, so the kept set is too
         small to fit and ``pose`` is ``None`` (batch mode: such a batch is
         under-filled).
+    ambiguous:
+        Events with several candidate probe hits, to be recovered after the
+        fit (:func:`~monrad.pose.recover_ambiguous`).  ``None`` disables it.
+        They never count towards ``min_fit``.
+    recover_dist_mm, min_seed_inliers:
+        ``max_dist_mm`` and ``min_seed_inliers`` of that function.
     """
     working = list(coincs)
     min_fit = max(min_fit, _MIN_COINCS)
@@ -181,6 +199,19 @@ def gate_and_fit(
     pose = (
         fit_probe_pose(working, z_corr, alignment) if len(working) >= min_fit else None
     )
+    recovery = None
+    if ambiguous is not None and pose is not None:
+        recovery = recover_ambiguous(
+            working,
+            ambiguous,
+            pose,
+            z_corr,
+            alignment,
+            probe_size_mm=probe_size_mm,
+            max_dist_mm=recover_dist_mm,
+            min_seed_inliers=min_seed_inliers,
+        )
+        pose = recovery.pose
     return GatedFit(
         accepted=list(coincs),
         kept=working,
@@ -189,4 +220,5 @@ def gate_and_fit(
         off_probe=off_probe,
         z_ref=z_ref,
         ref_pose=ref_pose,
+        recovery=recovery,
     )

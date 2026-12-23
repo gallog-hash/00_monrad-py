@@ -17,6 +17,7 @@ from .funnel import (
     gate_step as gate_step,
     gated_fit_steps as gated_fit_steps,
     mahalanobis_step as mahalanobis_step,
+    recovery_step as recovery_step,
 )
 from .profile import (
     default_zp_grid as default_zp_grid,

@@ -61,6 +61,8 @@ from ..diagnostics import (
 )
 from ..pose import (
     _CHI2_TRACK,
+    DEFAULT_RECOVER_DIST_MM,
+    AmbiguousCoincidence,
     Coincidence,
     DecodeReport,
     GatedFit,
@@ -134,6 +136,7 @@ class BatchResult:
     sig_z_p: float = math.nan
     align_label: str = ""
     align_fallback: str = ""
+    n_recovered: int = 0  # inliers that were ambiguous probe hits
 
 
 class BatchUnderfilledError(RuntimeError):
@@ -159,6 +162,7 @@ class Piece:
     t_first: int
     t_last: int
     coincs: list[Coincidence] = field(default_factory=list)
+    ambiguous: list[AmbiguousCoincidence] = field(default_factory=list)
     tally: DecodeTally = field(default_factory=DecodeTally)  # its DecodeReports
 
 
@@ -171,6 +175,10 @@ class Batch:
     @property
     def coincs(self) -> list[Coincidence]:
         return [co for p in self.pieces for co in p.coincs]
+
+    @property
+    def ambiguous(self) -> list[AmbiguousCoincidence]:
+        return [amb for p in self.pieces for amb in p.ambiguous]
 
     @property
     def tally(self) -> DecodeTally:
@@ -374,6 +382,10 @@ class PieceRouter:
             self.current = piece
         piece.coincs.append(co)
 
+    def add_ambiguous(self, amb: AmbiguousCoincidence) -> None:
+        """File an ambiguous event with its piece, without opening one."""
+        self.owner(amb.track.t_ns).ambiguous.append(amb)
+
     def close(self) -> None:
         for done in self.grid.pop_all():
             self._push(done)
@@ -569,6 +581,7 @@ def monitor_batches(
     chi2_track: float | None = None,
     max_cluster_width: int | None = None,
     diagnostics: bool = False,
+    recover_dist_mm: float | None = None,
 ) -> list[BatchResult]:
     """Fit one probe pose per fixed ``batch_hours`` batch (see module docstring).
 
@@ -577,6 +590,9 @@ def monitor_batches(
     merged batch, in which case :class:`BatchUnderfilledError` is raised after
     writing.  ``diagnostics`` writes per-batch figures under
     ``<out_dir>/diagnostics/<UTC start>/`` (funnel only for ``no_fit``).
+    ``recover_dist_mm`` recovers ambiguous probe hits within that distance
+    (:func:`~monrad.pose.recover_ambiguous`); whether a batch is under-filled
+    is still decided on its resolved hits alone.
     """
     if not batch_hours > 0:
         raise ValueError(f"batch_hours must be > 0, got {batch_hours}")
@@ -661,12 +677,16 @@ def monitor_batches(
             max_rigidity_resid_mm=max_rigidity_resid_mm,
             max_off_probe_mm=max_off_probe_mm,
             allow_bypass=False,
+            ambiguous=None if recover_dist_mm is None else batch.ambiguous,
+            recover_dist_mm=recover_dist_mm or DEFAULT_RECOVER_DIST_MM,
+            min_seed_inliers=min_fit,
         )
         batch.fit = g
+        seed = g.seed_pose  # resolved hits only: min_fit ignores recovered ones
         batch.ok = (
-            g.pose is not None
-            and not g.pose.outlier_cut_bypassed
-            and g.pose.n_inliers >= min_fit
+            seed is not None
+            and not seed.outlier_cut_bypassed
+            and seed.n_inliers >= min_fit
         )
 
     def emit(batch: Batch, status: str) -> None:
@@ -691,6 +711,15 @@ def monitor_batches(
         if pose is not None:
             cov_c = centre_cov_2x2(pose.cov, pose.theta, n_probe_ch)
             r.n_inliers = pose.n_inliers
+            r.n_recovered = sum(co.recovered for co in pose.inliers)
+            assert batch.fit is not None
+            if batch.fit.recovery is not None:
+                logger.info(
+                    "Batch %s – %s: %s",
+                    r.utc_start.isoformat(),
+                    r.utc_end.isoformat(),
+                    batch.fit.recovery.describe(),
+                )
             r.t_x, r.t_y, r.theta, r.z_p = pose.t_x, pose.t_y, pose.theta, pose.z_p
             r.sig_t_x = math.sqrt(abs(cov_c[0, 0]))
             r.sig_t_y = math.sqrt(abs(cov_c[1, 1]))
@@ -735,6 +764,7 @@ def monitor_batches(
         on_decode=on_decode,
         on_tel_event=grid.observe,
         on_cluster=on_cluster,
+        on_ambiguous=None if recover_dist_mm is None else router.add_ambiguous,
     )
     try:
         try:
@@ -754,7 +784,12 @@ def monitor_batches(
             raise BatchUnderfilledError(msg, results) from None
     finally:
         if out_dir is not None:
-            _write_outputs(results, Path(out_dir), make_plots)
+            _write_outputs(
+                results,
+                Path(out_dir),
+                make_plots,
+                with_recovered=recover_dist_mm is not None,
+            )
             if diag is not None:
                 print(
                     f"Wrote diagnostics for {diag.n_written} batch(es) to {diag.root}"
@@ -809,17 +844,28 @@ def _fmt(v) -> str:
     return str(v)
 
 
-def write_batches_csv(results: list[BatchResult], path: Path) -> None:
+def write_batches_csv(
+    results: list[BatchResult], path: Path, *, with_recovered: bool = False
+) -> None:
+    columns = CSV_COLUMNS + (["n_recovered"] if with_recovered else [])
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(CSV_COLUMNS)
+        w.writerow(columns)
         for r in results:
-            w.writerow([_fmt(getattr(r, c)) for c in CSV_COLUMNS])
+            w.writerow([_fmt(getattr(r, c)) for c in columns])
 
 
-def _write_outputs(results: list[BatchResult], out_dir: Path, make_plots: bool) -> None:
+def _write_outputs(
+    results: list[BatchResult],
+    out_dir: Path,
+    make_plots: bool,
+    *,
+    with_recovered: bool = False,
+) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    write_batches_csv(results, out_dir / "pose_batches.csv")
+    write_batches_csv(
+        results, out_dir / "pose_batches.csv", with_recovered=with_recovered
+    )
     if make_plots and any(r.status == STATUS_OK for r in results):
         plot_batches(results, out_dir / "pose_batches.png")
     print(f"Wrote {len(results)} batch(es) to {out_dir}")

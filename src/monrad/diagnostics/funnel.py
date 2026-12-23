@@ -12,7 +12,7 @@ status so the figure can show it, instead of silently drawing a zero.
 from collections import Counter
 from dataclasses import dataclass, field
 
-from ..pose import GATE_ORDER, GateOutcome, GatedFit, PoseResult
+from ..pose import GATE_ORDER, GateOutcome, GatedFit, PoseResult, RecoveryResult
 
 # Human-readable names of the stage-3 decode gates (DecodeReport.reason).
 DECODE_LABELS = {
@@ -34,7 +34,7 @@ REJECTED = "rejected"  # the whole remaining set was discarded (window dropped)
 @dataclass
 class FunnelStep:
     label: str
-    n_removed: int = 0
+    n_removed: int = 0  # negative for a step that adds (recovered hits)
     status: str = APPLIED
     n_would: int = 0  # for BYPASSED: what the step would have removed
     note: str = ""  # replaces the default status annotation when given
@@ -96,6 +96,14 @@ def mahalanobis_step(pose: PoseResult) -> FunnelStep:
     return FunnelStep(label, len(pose.outliers))
 
 
+def recovery_step(recovery: RecoveryResult) -> FunnelStep:
+    """Ambiguous probe hits added back, after "probe hit quality" removed them."""
+    label = "ambiguous hits recovered"
+    if not recovery.accepted:
+        return FunnelStep(label, 0, SKIPPED, note=f"none: {recovery.reason}")
+    return FunnelStep(label, -len(recovery.recovered))
+
+
 def gated_fit_steps(gated: GatedFit) -> list[FunnelStep]:
     """Funnel steps after decoding for a :func:`~monrad.pose.gate_and_fit` result."""
     steps = []
@@ -106,6 +114,8 @@ def gated_fit_steps(gated: GatedFit) -> list[FunnelStep]:
         st = gate_step(label, outcome)
         if st is not None:
             steps.append(st)
+    if gated.recovery is not None:
+        steps.append(recovery_step(gated.recovery))
     if gated.pose is not None:
         steps.append(mahalanobis_step(gated.pose))
     return steps

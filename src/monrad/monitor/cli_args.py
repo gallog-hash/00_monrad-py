@@ -11,7 +11,7 @@ import argparse
 import shlex
 from pathlib import Path
 
-from ..pose import _MIN_COINCS, PoseFitter
+from ..pose import _MIN_COINCS, DEFAULT_RECOVER_DIST_MM, PoseFitter
 
 MIN_FIT = PoseFitter.MIN_FIT
 
@@ -259,6 +259,42 @@ def add_chi2_track_args(
             "default."
         ),
     )
+
+
+def add_recover_args(p: argparse.ArgumentParser, *, help_suffix: str = "") -> None:
+    """Add ``--recover-ambiguous``/``--recover-max-dist-mm`` to a parser."""
+    p.add_argument(
+        "--recover-ambiguous",
+        action="store_true",
+        default=False,
+        help="Second pass over probe hits with several candidate positions, "
+        "normally dropped: take the candidate nearest to the track's crossing "
+        "point under the pose fitted from the resolved hits, then refit on "
+        "both (DESIGN.md section 8.9). --min-fit still counts resolved hits "
+        "only. Off by default." + help_suffix,
+    )
+    p.add_argument(
+        "--recover-max-dist-mm",
+        type=float,
+        default=DEFAULT_RECOVER_DIST_MM,
+        metavar="MM",
+        help="With --recover-ambiguous: largest distance between the track's "
+        "crossing point and the candidate taken as its hit (default: "
+        "%(default)g). Keep it above 3 sigma of the track error at the probe.",
+    )
+
+
+def recover_dist_from_args(args: argparse.Namespace) -> float | None:
+    """The matching distance, or ``None`` when recovery is off."""
+    return args.recover_max_dist_mm if args.recover_ambiguous else None
+
+
+def validate_recover_args(args: argparse.Namespace) -> None:
+    """Raise ``ValueError`` if ``--recover-max-dist-mm`` is not positive."""
+    if not args.recover_max_dist_mm > 0:
+        raise ValueError(
+            f"--recover-max-dist-mm must be > 0; got {args.recover_max_dist_mm}"
+        )
 
 
 def validate_chi2_track_args(args: argparse.Namespace) -> None:

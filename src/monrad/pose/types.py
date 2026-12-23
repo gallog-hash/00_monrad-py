@@ -3,6 +3,7 @@ Stage 5 (part) — data structures for the probe pose fit.
 
 Coincidence   per-coincidence telescope-line + probe-hit bundle fed to the
               optimizer.
+AmbiguousCoincidence   the same with several candidate probe hits.
 PoseResult    full optimizer output (fitted pose, covariance, diagnostics).
 DecodeReport / GATE_ORDER   instrumentation of the
               PoseFitter._decode_cluster funnel.
@@ -55,6 +56,26 @@ class Coincidence(NamedTuple):
     # default keeps positional Coincidence(...) construction in tests
     # working unchanged.
     alignment_label: str = ""
+    # True when (u, v) was chosen among several candidates by
+    # monrad.pose.recovery instead of being resolved by the decoder.
+    recovered: bool = False
+
+
+class AmbiguousCoincidence(NamedTuple):
+    """An accepted telescope track whose probe hit has several candidates.
+
+    Handed to ``PoseFitter``'s ``on_ambiguous`` callback, never returned as a
+    :class:`Coincidence`: there is no probe hit until
+    :func:`~monrad.pose.recover_ambiguous` chooses one.  ``track`` carries the
+    telescope side only (``u``/``v``/``sigma_prb_*`` are NaN).
+
+    cands_u, cands_v: per-axis ``(coordinate, sigma)`` in mm.  The hit's
+    candidates are their product, kept unexpanded so none has to be capped.
+    """
+
+    track: Coincidence
+    cands_u: tuple[tuple[float, float], ...]
+    cands_v: tuple[tuple[float, float], ...]
 
 
 class DecodeReport(NamedTuple):

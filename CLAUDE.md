@@ -125,6 +125,7 @@ src/monrad/                 # each stage is a domain package; its public API is
         optimize.py   #   fit_probe_pose() four-step optimizer + residual helpers
         fitter.py     #   PoseFitter streaming accumulator + _decode_cluster
         gating.py     #   gate_and_fit(): pre-fit geometric gates + pose fit in one call
+        recovery.py   #   recover_ambiguous(): --recover-ambiguous second pass (DESIGN.md §8.9)
     synthetic/       # generate() — synthetic test-data generator
         generate.py
     diagnostics/     # --diagnostics figures 1-9 (funnel, decode tally, gate cuts, residuals,

@@ -137,6 +137,41 @@ def reconstruct_plane_candidates(
     return planes
 
 
+def reconstruct_axis_candidates(
+    pos_ref: PosRef,
+    pos_paths: list[Path],
+    tot_thresh: int = 1,
+    tot_weights: bool = False,
+    n_fibers_per_ribbon: int = POS_HALF_BITS,
+    max_cluster_width: int | None = None,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """
+    Per-axis candidate (coordinate_mm, sigma_mm) lists of a one-plane probe.
+
+    The same candidates as `reconstruct_plane_candidates`, before they are
+    combined into (x, y) points, so no cap is needed.  Both lists are empty
+    for an invalid plane.
+    """
+    words = _read_block(pos_paths, pos_ref, 1)
+    counts = _bit_counts(words, 0, 1)
+    masks = [
+        sum((1 << bit) for bit in range(20) if c[bit] >= tot_thresh) for c in counts
+    ]
+    if not BinDecoder._is_valid(*masks)[0]:
+        return [], []
+    x, y = (
+        [
+            ((ch + 0.5) * _STRIP_MM, (_STRIP_MM * w) / math.sqrt(12))
+            for ch, w, _tot in _axis_candidates_with_tot(
+                mask, c, tot_weights, n_fibers_per_ribbon
+            )
+            if max_cluster_width is None or w <= max_cluster_width
+        ]
+        for mask, c in zip(masks, counts)
+    )
+    return x, y
+
+
 def disambiguate_telescope_hits(
     hits: list[Hit],
     z_tel: Sequence[float] | np.ndarray,

@@ -13,5 +13,6 @@ from .hit import (
 from .candidates import (
     PlaneCandidate as PlaneCandidate,
     disambiguate_telescope_hits as disambiguate_telescope_hits,
+    reconstruct_axis_candidates as reconstruct_axis_candidates,
     reconstruct_plane_candidates as reconstruct_plane_candidates,
 )
